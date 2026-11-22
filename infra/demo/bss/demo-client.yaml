@@ -1,0 +1,46 @@
+# Un cliente para las demostraciones (fase 4a): hace de productor y de consumidores en los tenant topics.
+# La imagen del SR trae kafka-avro-console-producer (mensajes Avro de verdad) y kafka-console-consumer.
+# Usa la identidad lab-admin (superusuario del lab), como el toolbox: no forma parte de la plataforma.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-client
+  namespace: bss
+  labels: { app.kubernetes.io/name: demo-client }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: demo-client }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: demo-client }
+    spec:
+      containers:
+        - name: client
+          image: confluentinc/cp-schema-registry:7.9.11
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              cat > /tmp/client.properties <<EOF
+              security.protocol=SSL
+              ssl.truststore.type=PKCS12
+              ssl.truststore.location=/certs/ca/ca.p12
+              ssl.truststore.password=$(cat /certs/ca/ca.password)
+              ssl.keystore.type=PKCS12
+              ssl.keystore.location=/certs/user/user.p12
+              ssl.keystore.password=$(cat /certs/user/user.password)
+              EOF
+              exec sleep infinity
+          env:
+            - { name: KAFKA_HEAP_OPTS, value: "-Xmx192m" }
+          volumeMounts:
+            - { name: cluster-ca, mountPath: /certs/ca, readOnly: true }
+            - { name: user-cert, mountPath: /certs/user, readOnly: true }
+          resources:
+            requests: { memory: 64Mi, cpu: 10m }
+            limits:   { memory: 512Mi, cpu: "1" }
+      volumes:
+        - name: cluster-ca
+          secret: { secretName: bss-cluster-ca-cert }
+        - name: user-cert
+          secret: { secretName: lab-admin }

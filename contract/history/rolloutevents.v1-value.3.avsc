@@ -1,0 +1,673 @@
+{
+  "type": "record",
+  "name": "RolloutEvent",
+  "fields": [
+    {
+      "name": "header",
+      "type": {
+        "type": "record",
+        "name": "EventHeader",
+        "fields": [
+          {
+            "name": "eventId",
+            "type": "string",
+            "doc": "UUIDv5 determinista para lo que decide el coordinador solo (anuncio, listo, vencido); para las órdenes de personas incluye el instante y el actor."
+          },
+          {
+            "name": "eventType",
+            "type": {
+              "type": "enum",
+              "name": "RolloutEventType",
+              "symbols": [
+                "UNKNOWN",
+                "ROLLOUT_REQUESTED",
+                "ROLLOUT_APPROVED",
+                "ROLLOUT_ANNOUNCED",
+                "PARTICIPANT_ADDED",
+                "CONSUMER_ACK_SUBMITTED",
+                "CONSUMER_ACK_EVALUATED",
+                "PARTICIPANT_WAIVED",
+                "ROLLOUT_READY",
+                "ROLLOUT_OVERDUE",
+                "ROLLOUT_DEADLINE_EXTENDED",
+                "ROLLOUT_RELEASED",
+                "ROLLOUT_COMPLETED",
+                "ROLLOUT_CANCELLED",
+                "ROLLOUT_VIOLATION_DETECTED",
+                "ROLLOUT_ANOMALY_DETECTED",
+                "ROLLOUT_ROLLED_BACK"
+              ],
+              "default": "UNKNOWN"
+            }
+          },
+          {
+            "name": "occurredAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            }
+          },
+          {
+            "name": "observedAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            }
+          },
+          {
+            "name": "source",
+            "type": {
+              "type": "record",
+              "name": "EventSource",
+              "fields": [
+                {
+                  "name": "component",
+                  "type": "string"
+                },
+                {
+                  "name": "instance",
+                  "type": "string",
+                  "doc": "Cluster del rollout."
+                },
+                {
+                  "name": "version",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          {
+            "name": "sourcePosition",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "correlationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null,
+            "doc": "rolloutId."
+          },
+          {
+            "name": "causationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null,
+            "doc": "eventId o evaluación que causó este evento."
+          }
+        ]
+      }
+    },
+    {
+      "name": "rolloutId",
+      "type": "string",
+      "doc": "Clave Kafka. En el lab, UUIDv5 de cluster/subject/instante de la petición."
+    },
+    {
+      "name": "subjectRef",
+      "type": {
+        "type": "record",
+        "name": "SubjectRef",
+        "fields": [
+          {
+            "name": "cluster",
+            "type": "string"
+          },
+          {
+            "name": "domain",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "subject",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "majorVersion",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "subjectName",
+      "type": "string"
+    },
+    {
+      "name": "rolloutRequested",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutRequested",
+          "fields": [
+            {
+              "name": "releaseDate",
+              "type": {
+                "type": "long",
+                "logicalType": "timestamp-millis"
+              },
+              "doc": "Fecha D: plazo para los consumidores; no autoriza nada por sí sola."
+            },
+            {
+              "name": "owner",
+              "type": "string"
+            },
+            {
+              "name": "reason",
+              "type": "string"
+            },
+            {
+              "name": "participants",
+              "type": {
+                "type": "array",
+                "items": "string"
+              },
+              "default": []
+            },
+            {
+              "name": "contacts",
+              "type": {
+                "type": "array",
+                "items": "string"
+              },
+              "default": []
+            },
+            {
+              "name": "requestedBy",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "rolloutApproved",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutApproved",
+          "fields": [
+            {
+              "name": "approvedBy",
+              "type": "string",
+              "doc": "'policy:auto' si la política no exige aprobación."
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "rolloutAnnounced",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutAnnounced",
+          "fields": [
+            {
+              "name": "version",
+              "type": "int"
+            },
+            {
+              "name": "contentFingerprint",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null
+            },
+            {
+              "name": "assessmentEventId",
+              "type": "string",
+              "doc": "Evaluación COMPAT_WINDOW_CLOSED que confirmó el registro y la vuelta a FORWARD."
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "participantAdded",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "ParticipantAdded",
+          "fields": [
+            {
+              "name": "participant",
+              "type": "string",
+              "doc": "Consumer group o equipo (nombre lógico)."
+            },
+            {
+              "name": "source",
+              "type": "string",
+              "doc": "DECLARED_IN_REQUEST | OBSERVED (cuando exista lineage)."
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "consumerAckSubmitted",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "ConsumerAckSubmitted",
+          "fields": [
+            {
+              "name": "participant",
+              "type": "string"
+            },
+            {
+              "name": "ackType",
+              "type": {
+                "type": "enum",
+                "name": "AckType",
+                "symbols": [
+                  "UNKNOWN",
+                  "VERIFIED",
+                  "DECLARED",
+                  "NOT_AFFECTED"
+                ],
+                "default": "UNKNOWN"
+              }
+            },
+            {
+              "name": "readerSchemaText",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null
+            },
+            {
+              "name": "readerContentFingerprint",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null
+            },
+            {
+              "name": "justification",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null
+            },
+            {
+              "name": "submittedBy",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Lo que dijo el consumidor."
+    },
+    {
+      "name": "consumerAckEvaluated",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "ConsumerAckEvaluated",
+          "fields": [
+            {
+              "name": "participant",
+              "type": "string"
+            },
+            {
+              "name": "ackType",
+              "type": "AckType"
+            },
+            {
+              "name": "result",
+              "type": {
+                "type": "enum",
+                "name": "AckResult",
+                "symbols": [
+                  "UNKNOWN",
+                  "ACCEPTED",
+                  "REJECTED"
+                ],
+                "default": "UNKNOWN"
+              }
+            },
+            {
+              "name": "reasons",
+              "type": {
+                "type": "array",
+                "items": "string"
+              },
+              "default": []
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Resultado determinista del coordinador."
+    },
+    {
+      "name": "participantWaived",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "ParticipantWaived",
+          "fields": [
+            {
+              "name": "participant",
+              "type": "string"
+            },
+            {
+              "name": "waivedBy",
+              "type": "string"
+            },
+            {
+              "name": "justification",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "rolloutReady",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutReady",
+          "fields": [
+            {
+              "name": "acceptedParticipants",
+              "type": {
+                "type": "array",
+                "items": "string"
+              },
+              "default": []
+            },
+            {
+              "name": "waivedParticipants",
+              "type": {
+                "type": "array",
+                "items": "string"
+              },
+              "default": []
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "rolloutOverdue",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutOverdue",
+          "fields": [
+            {
+              "name": "releaseDate",
+              "type": {
+                "type": "long",
+                "logicalType": "timestamp-millis"
+              }
+            },
+            {
+              "name": "pending",
+              "type": {
+                "type": "array",
+                "items": "string"
+              },
+              "default": []
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "deadlineExtended",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "DeadlineExtended",
+          "fields": [
+            {
+              "name": "previousReleaseDate",
+              "type": {
+                "type": "long",
+                "logicalType": "timestamp-millis"
+              }
+            },
+            {
+              "name": "newReleaseDate",
+              "type": {
+                "type": "long",
+                "logicalType": "timestamp-millis"
+              }
+            },
+            {
+              "name": "extendedBy",
+              "type": "string"
+            },
+            {
+              "name": "reason",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "rolloutReleased",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutReleased",
+          "fields": [
+            {
+              "name": "reportedBy",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "int"
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Hasta que exista el sampler del wire, lo comunica el productor."
+    },
+    {
+      "name": "rolloutCompleted",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutCompleted",
+          "fields": [
+            {
+              "name": "version",
+              "type": "int",
+              "doc": "Nuevo suelo del subject."
+            },
+            {
+              "name": "completedBy",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "rolloutCancelled",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutCancelled",
+          "fields": [
+            {
+              "name": "cancelledBy",
+              "type": "string"
+            },
+            {
+              "name": "reason",
+              "type": "string"
+            },
+            {
+              "name": "softDeleteVersion",
+              "type": [
+                "null",
+                "int"
+              ],
+              "default": null,
+              "doc": "Si ya se había anunciado: versión que hay que borrar (soft delete) para que la siguiente evolución no se compare con ella."
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "rolloutViolationDetected",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutViolationDetected",
+          "fields": [
+            {
+              "name": "version",
+              "type": "int",
+              "doc": "Versión anunciada cuyo schema id apareció en el wire."
+            },
+            {
+              "name": "firstSeenAt",
+              "type": {
+                "type": "long",
+                "logicalType": "timestamp-millis"
+              }
+            },
+            {
+              "name": "status",
+              "type": "string",
+              "doc": "Estado del rollout cuando se detectó (no estaba READY)."
+            },
+            {
+              "name": "pending",
+              "type": {
+                "type": "array",
+                "items": "string"
+              },
+              "default": [],
+              "doc": "Participantes que aún no habían confirmado."
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "El productor usó la versión antes de READY: el sampler del wire vio su schema id (docs/03 §7, → VIOLATION). Añadido en la v2."
+    },
+    {
+      "name": "rolloutAnomalyDetected",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutAnomalyDetected",
+          "fields": [
+            {
+              "name": "participant",
+              "type": "string"
+            },
+            {
+              "name": "kind",
+              "type": "string",
+              "doc": "Abierto a propósito: LAG | GROUP_GONE (metadata nativa). Los errores de consumo no son observables."
+            },
+            {
+              "name": "lag",
+              "type": [
+                "null",
+                "long"
+              ],
+              "default": null
+            },
+            {
+              "name": "detail",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Un participante muestra lag alto o su group desapareció tras la liberación (fase de monitorización). Añadido en la v3."
+    },
+    {
+      "name": "rolloutRolledBack",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "RolloutRolledBack",
+          "fields": [
+            {
+              "name": "version",
+              "type": "int",
+              "doc": "Versión que se retira de uso."
+            },
+            {
+              "name": "rolledBackBy",
+              "type": "string"
+            },
+            {
+              "name": "reason",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "El productor vuelve a la versión anterior tras liberar (docs/03 §7). Es seguro: los consumidores ya leen la nueva versión y entienden datos de la anterior. Añadido en la v3."
+    }
+  ],
+  "doc": "Evento aceptado del coordinador (docs/04 §7, familia rolloutevents). Event sourcing: el estado de un rollout es el fold de sus eventos. Kafka solo transporta eventos aceptados, nunca órdenes. Sobre con ranuras opcionales: exactamente una ranura no nula, la de header.eventType. Gobernado en FORWARD_TRANSITIVE.",
+  "namespace": "platform.schemaecosystem.v1.rolloutevents"
+}

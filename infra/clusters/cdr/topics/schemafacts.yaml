@@ -1,0 +1,17 @@
+# Topic de hechos de esquema del cluster cdr (familia schemafacts, docs/diario/04 §2).
+# Nombre según la nomenclatura del caso de partida <cluster>.<domain>.<subject>.<version> (D-35):
+# así el subject del contrato con TopicNameStrategy es cdr.platform.schemafacts.v1-value.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: cdr.platform.schemafacts.v1
+  namespace: cdr
+  labels:
+    strimzi.io/cluster: cdr
+spec:
+  partitions: 3          # clave = SubjectRef: el orden por contrato se conserva por partición
+  replicas: 1            # lab de un solo broker
+  config:
+    retention.ms: -1     # los hechos son historia: no caducan (la compactación de _schemas sí la borra)
+    cleanup.policy: delete
+    min.insync.replicas: 1

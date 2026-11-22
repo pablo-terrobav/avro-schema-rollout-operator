@@ -1,0 +1,17 @@
+# Eventos del coordinador de rollouts del cluster bss (familia rolloutevents, docs/diario/04 §2).
+# Event sourcing: el estado de un rollout es el fold de sus eventos, así que no caducan.
+# Clave = rolloutId: todo lo de un rollout cae en la misma partición y llega en orden.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: bss.platform.rolloutevents.v1
+  namespace: bss
+  labels:
+    strimzi.io/cluster: bss
+spec:
+  partitions: 3
+  replicas: 1
+  config:
+    retention.ms: -1
+    cleanup.policy: delete
+    min.insync.replicas: 1

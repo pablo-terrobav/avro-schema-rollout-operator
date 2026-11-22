@@ -1,0 +1,24 @@
+# Valores del Helm chart strimzi-kafka-operator 0.47.0 para el laboratorio.
+# Referencia: helm show values oci://quay.io/strimzi-helm/strimzi-kafka-operator --version 0.47.0
+
+# Un único Cluster Operator gestiona varios clusters de Kafka, cada uno en su namespace.
+# Lista explícita (no watchAnyNamespace) para practicar el RBAC acotado, como en un entorno real.
+watchNamespaces:
+  - bss
+  - cdr
+
+# Recursos del operador: los defaults del chart (384Mi) son suficientes para el laboratorio.
+# Se dejan explícitos para documentar el presupuesto de memoria (ver docs/diario/05-laboratorio-strimzi.md).
+resources:
+  requests:
+    memory: 384Mi
+    cpu: 200m
+  limits:
+    memory: 384Mi
+    cpu: 1000m
+
+# Reconciliación completa cada 2 minutos (default). Útil para observar cómo el operador
+# corrige cambios hechos a mano sobre recursos que gestiona.
+fullReconciliationIntervalMs: 120000
+
+logLevel: INFO

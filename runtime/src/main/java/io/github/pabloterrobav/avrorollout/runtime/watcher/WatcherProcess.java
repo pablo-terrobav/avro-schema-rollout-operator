@@ -1,0 +1,102 @@
+package io.github.pabloterrobav.avrorollout.runtime.watcher;
+
+import java.time.Duration;
+import java.util.List;
+import io.github.pabloterrobav.avrorollout.runtime.Build;
+import io.github.pabloterrobav.avrorollout.runtime.Clients;
+import io.github.pabloterrobav.avrorollout.runtime.EventPublisher;
+import io.github.pabloterrobav.avrorollout.runtime.ProcessConfig;
+import io.github.pabloterrobav.avrorollout.watcher.Checkpoint;
+import io.github.pabloterrobav.avrorollout.watcher.Pipeline;
+import io.github.pabloterrobav.avrorollout.watcher.SchemasProjection;
+import io.github.pabloterrobav.avrorollout.watcher.SchemasRecordParser;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.WakeupException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** El proceso del Watcher (identidad {@code avro-watcher}): {@code _schemas} → {@code schemafacts}. La lógica está en {@link Pipeline}. */
+public final class WatcherProcess {
+
+    private static final Logger LOG = LoggerFactory.getLogger(WatcherProcess.class);
+
+    private WatcherProcess() {
+    }
+
+    public static void run(ProcessConfig cfg) {
+        Checkpoint checkpoint = CheckpointReader.read(cfg);
+        LOG.info("[{}] checkpoint: {}", cfg.cluster(), checkpoint.cold()
+                ? "ninguno (arranque en frío: se emitirá una foto del estado)"
+                : "offset " + checkpoint.offset() + (checkpoint.snapshot()
+                        ? " (foto con " + checkpoint.snapshotIds().size() + " hechos: se completará si quedó a medias)" : ""));
+        try (var producer = EventPublisher.to(Clients.factsProducer(cfg), cfg.factsTopic())) {
+            loop(cfg, checkpoint, false, kf -> {
+                // Envío síncrono (D-43): mantiene válido el checkpoint por máximo.
+                var md = producer.publish(kf.key(), kf.fact());
+                LOG.info("[{}] {} -> {} {} ({}-{}@{})", cfg.cluster(), kf.fact().getHeader().getSourcePosition(),
+                        kf.fact().getHeader().getEventType(), kf.key(), md.topic(), md.partition(), md.offset());
+            });
+        } catch (WakeupException e) {
+            LOG.info("[{}] parada solicitada", cfg.cluster());
+        } catch (Exception e) {
+            LOG.error("[{}] error fatal: el Watcher se detiene sin avanzar (se reanudará desde el checkpoint)",
+                    cfg.cluster(), e);
+            System.exit(1);
+        }
+    }
+
+    /**
+     * Una pasada acotada del Watcher: lee {@code _schemas} desde el checkpoint hasta el final que había al empezar,
+     * publica los hechos (igual que {@code run}) y termina. Devuelve cuántos ha publicado. Es el punto de entrada de
+     * los tests de integración: {@code run} es la misma lógica, pero en vivo y sin terminar.
+     */
+    public static int publishOnce(ProcessConfig cfg) {
+        Checkpoint checkpoint = CheckpointReader.read(cfg);
+        int[] n = {0};
+        try (var producer = EventPublisher.to(Clients.factsProducer(cfg), cfg.factsTopic())) {
+            loop(cfg, checkpoint, true, kf -> {
+                producer.publish(kf.key(), kf.fact());
+                n[0]++;
+            });
+        }
+        return n[0];
+    }
+
+    /** Bucle de lectura de {@code _schemas}; la lógica está en {@link Pipeline}. */
+    public static void loop(ProcessConfig cfg, Checkpoint checkpoint, boolean stopAtEnd,
+                             java.util.function.Consumer<SchemasProjection.KeyedFact> sink) {
+        TopicPartition tp = new TopicPartition(cfg.schemasTopic(), 0); // _schemas tiene siempre 1 partición
+        try (KafkaConsumer<String, String> consumer = Clients.schemasConsumer(cfg)) {
+            if (!stopAtEnd) {
+                Thread main = Thread.currentThread();
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                    consumer.wakeup();
+                    try {
+                        main.join(10_000);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }));
+            }
+            consumer.assign(List.of(tp));
+            consumer.seekToBeginning(List.of(tp));
+            long logStart = consumer.position(tp);
+            long end = consumer.endOffsets(List.of(tp)).get(tp);
+            Pipeline pipeline = new Pipeline(cfg.cluster(), Build.VERSION, checkpoint, end, sink);
+            LOG.info("[{}] _schemas: log-start={} fin={}; {}", cfg.cluster(), logStart, end, pipeline.describe());
+            boolean caughtUp = false;
+            while (!stopAtEnd || consumer.position(tp) < end) {
+                for (ConsumerRecord<String, String> rec : consumer.poll(Duration.ofSeconds(1))) {
+                    pipeline.onRecord(SchemasRecordParser.parse(rec.offset(), rec.timestamp(), rec.key(), rec.value()));
+                }
+                pipeline.onPosition(consumer.position(tp));
+                if (!caughtUp && !stopAtEnd && consumer.position(tp) >= end) {
+                    caughtUp = true;
+                    LOG.info("[{}] catch-up completo. En vivo.", cfg.cluster());
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,141 @@
+{
+  "type": "record",
+  "name": "SchemaFact",
+  "namespace": "platform.schemaecosystem.v1.schemafacts",
+  "doc": "Hecho observado en el topic _schemas de un Schema Registry. Familia 'schemafacts' del contrato de eventos de dominio (docs/04-contrato-eventos-dominio.md). Patrón 'sobre con ranuras opcionales': exactamente una ranura de detalle no nula, la que indica header.eventType. Gobernado en FORWARD_TRANSITIVE: solo se añaden ranuras [null, X] con default null y símbolos de enum (todos los enums llevan default).",
+  "fields": [
+    {
+      "name": "header",
+      "type": {
+        "type": "record",
+        "name": "EventHeader",
+        "fields": [
+          {"name": "eventId", "type": "string", "doc": "UUIDv5 determinista: un replay produce el mismo id."},
+          {
+            "name": "eventType",
+            "type": {
+              "type": "enum",
+              "name": "SchemaFactType",
+              "symbols": ["UNKNOWN", "VERSION_REGISTERED", "VERSION_SOFT_DELETED", "VERSION_HARD_DELETED", "COMPATIBILITY_CHANGED", "MODE_CHANGED", "SUBJECT_DELETED", "STATE_OBSERVED"],
+              "default": "UNKNOWN"
+            }
+          },
+          {"name": "occurredAt", "type": {"type": "long", "logicalType": "timestamp-millis"}, "doc": "Timestamp del record en _schemas."},
+          {"name": "observedAt", "type": {"type": "long", "logicalType": "timestamp-millis"}, "doc": "Momento en que el Watcher procesó el record."},
+          {
+            "name": "source",
+            "type": {
+              "type": "record",
+              "name": "EventSource",
+              "fields": [
+                {"name": "component", "type": "string"},
+                {"name": "instance", "type": "string", "doc": "Cluster observado (bss, cdr, corp)."},
+                {"name": "version", "type": "string"}
+              ]
+            }
+          },
+          {"name": "sourcePosition", "type": ["null", "string"], "default": null, "doc": "Posición en la fuente para replays, p. ej. _schemas@bss:17."},
+          {"name": "correlationId", "type": ["null", "string"], "default": null},
+          {"name": "causationId", "type": ["null", "string"], "default": null}
+        ]
+      }
+    },
+    {
+      "name": "subjectRef",
+      "doc": "Referencia canónica al contrato. domain/subject/majorVersion son null si el subject no sigue la nomenclatura <cluster>.<domain>.<subject>.<version>-value o si el hecho es global.",
+      "type": {
+        "type": "record",
+        "name": "SubjectRef",
+        "fields": [
+          {"name": "cluster", "type": "string"},
+          {"name": "domain", "type": ["null", "string"], "default": null},
+          {"name": "subject", "type": ["null", "string"], "default": null},
+          {"name": "majorVersion", "type": ["null", "string"], "default": null}
+        ]
+      }
+    },
+    {"name": "subjectName", "type": ["null", "string"], "default": null, "doc": "Nombre del subject en el Schema Registry; null para hechos globales."},
+    {
+      "name": "versionRegistered",
+      "type": ["null", {
+        "type": "record",
+        "name": "VersionRegistered",
+        "fields": [
+          {"name": "version", "type": "int"},
+          {"name": "schemaId", "type": "int"},
+          {"name": "fingerprint", "type": "string", "doc": "sha256 del Parsing Canonical Form de Avro; comparable entre clusters (los schema ids no lo son)."},
+          {"name": "canonicalSchema", "type": "string", "doc": "El hecho debe poder reprocesarse aunque la versión se borre del SR."},
+          {"name": "previousVersion", "type": ["null", "int"], "default": null}
+        ]
+      }],
+      "default": null
+    },
+    {
+      "name": "versionSoftDeleted",
+      "type": ["null", {
+        "type": "record",
+        "name": "VersionRef",
+        "fields": [
+          {"name": "version", "type": "int"},
+          {"name": "schemaId", "type": ["null", "int"], "default": null}
+        ]
+      }],
+      "default": null
+    },
+    {"name": "versionHardDeleted", "type": ["null", "VersionRef"], "default": null},
+    {
+      "name": "compatibilityChanged",
+      "type": ["null", {
+        "type": "record",
+        "name": "ConfigChanged",
+        "fields": [
+          {"name": "from", "type": ["null", "string"], "default": null, "doc": "null = sin valor explícito (antes de este hecho o tras un replay compactado)."},
+          {"name": "to", "type": ["null", "string"], "default": null, "doc": "null = se elimina el valor explícito y rige el global."},
+          {"name": "scope", "type": {"type": "enum", "name": "ConfigScope", "symbols": ["UNKNOWN", "SUBJECT", "GLOBAL"], "default": "UNKNOWN"}}
+        ]
+      }],
+      "default": null
+    },
+    {"name": "modeChanged", "type": ["null", "ConfigChanged"], "default": null},
+    {
+      "name": "subjectDeleted",
+      "type": ["null", {
+        "type": "record",
+        "name": "SubjectDeleted",
+        "fields": [
+          {"name": "upToVersion", "type": ["null", "int"], "default": null},
+          {"name": "permanent", "type": "boolean", "doc": "false = DELETE_SUBJECT (soft); true = CLEAR_SUBJECT (hard)."}
+        ]
+      }],
+      "default": null
+    },
+    {
+      "name": "stateObserved",
+      "doc": "v2 (docs/05 §6d, D-48). Foto del estado de un subject (o de la config global) que el Watcher emite en un arranque en frío en lugar de transiciones: _schemas puede estar compactado y las transiciones que reconstruiría serían falsas. occurredAt = timestamp del último record que afecta al subject.",
+      "type": ["null", {
+        "type": "record",
+        "name": "StateObserved",
+        "fields": [
+          {
+            "name": "versions",
+            "type": {"type": "array", "items": {
+              "type": "record",
+              "name": "ObservedVersion",
+              "fields": [
+                {"name": "version", "type": "int"},
+                {"name": "schemaId", "type": "int"},
+                {"name": "fingerprint", "type": ["null", "string"], "default": null},
+                {"name": "deleted", "type": "boolean", "doc": "true = soft-deleted (por versión o por DELETE_SUBJECT)."}
+              ]
+            }},
+            "default": []
+          },
+          {"name": "compatibility", "type": ["null", "string"], "default": null, "doc": "Valor explícito; null = rige el global."},
+          {"name": "mode", "type": ["null", "string"], "default": null},
+          {"name": "scope", "type": "ConfigScope", "default": "UNKNOWN"}
+        ]
+      }],
+      "default": null
+    }
+  ]
+}

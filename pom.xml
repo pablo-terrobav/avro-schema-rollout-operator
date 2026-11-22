@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>io.github.pablo-terrobav</groupId>
+  <artifactId>avro-schema-rollout-parent</artifactId>
+  <version>0.4.0</version>
+  <packaging>pom</packaging>
+  <name>avro-schema-rollout</name>
+  <description>Gobierno de evoluciones de esquemas Avro y coordinación de excepciones BACKWARD (docs/diario/07, docs/diario/08)</description>
+
+  <licenses>
+    <license>
+      <name>Apache-2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+
+  <!--
+    contract: clases Avro generadas desde contract/avro/*.avsc (una sola vez, para todos).
+    core:     los motores puros. Solo dependen del contrato y de Avro: aquí no se puede importar Kafka.
+    runtime:  los procesos: clientes Kafka y SR, lectura y publicación, configuración.
+    operator: el operador de Kubernetes (los CRD y sus reconciliadores, fase 4b).
+    cli:      la línea de comandos y el jar ejecutable (cli/target/avro-schema-rollout.jar).
+  -->
+  <modules>
+    <module>contract</module>
+    <module>core</module>
+    <module>runtime</module>
+    <module>operator</module>
+    <module>cli</module>
+  </modules>
+
+  <properties>
+    <maven.compiler.release>21</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- Alineadas con el laboratorio: broker Kafka 3.9.0 y Schema Registry 7.9.11 -->
+    <kafka.version>3.9.0</kafka.version>
+    <confluent.version>7.9.11</confluent.version>
+    <avro.version>1.11.5</avro.version>
+    <slf4j.version>2.0.17</slf4j.version>
+    <junit.version>5.14.1</junit.version>
+    <!-- Tests de integración (*IT.java, mvn verify): Kafka y SR reales en Docker -->
+    <testcontainers.version>2.0.5</testcontainers.version>
+    <!-- Fase 4b: el operador (Java Operator SDK sobre el cliente Fabric8, que trae Jackson 2.21) -->
+    <josdk.version>5.6.4</josdk.version>
+    <fabric8.version>7.9.0</fabric8.version>
+    <jackson.version>2.21.4</jackson.version>
+  </properties>
+
+  <repositories>
+    <repository>
+      <id>confluent</id>
+      <url>https://packages.confluent.io/maven/</url>
+    </repository>
+  </repositories>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>io.github.pablo-terrobav</groupId>
+        <artifactId>contract</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.pablo-terrobav</groupId>
+        <artifactId>core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.pablo-terrobav</groupId>
+        <artifactId>runtime</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.pablo-terrobav</groupId>
+        <artifactId>operator</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.kafka</groupId>
+        <artifactId>kafka-clients</artifactId>
+        <version>${kafka.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.avro</groupId>
+        <artifactId>avro</artifactId>
+        <version>${avro.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.confluent</groupId>
+        <artifactId>kafka-avro-serializer</artifactId>
+        <version>${confluent.version}</version>
+      </dependency>
+      <!-- kafka-clients arrastra slf4j-api 1.7; se fija la 2.x para que enlace con slf4j-simple 2.x -->
+      <dependency>
+        <groupId>org.slf4j</groupId>
+        <artifactId>slf4j-api</artifactId>
+        <version>${slf4j.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.slf4j</groupId>
+        <artifactId>slf4j-simple</artifactId>
+        <version>${slf4j.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.junit.jupiter</groupId>
+        <artifactId>junit-jupiter</artifactId>
+        <version>${junit.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.testcontainers</groupId>
+        <artifactId>testcontainers-bom</artifactId>
+        <version>${testcontainers.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <!-- Avro trae Jackson 2.14; Fabric8 (el operador) necesita 2.21, y Testcontainers 2.x, las anotaciones 2.20 o
+           más. Un solo Jackson para todo el proyecto: el de Fabric8 (Avro funciona igual con él). -->
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>${jackson.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>io.fabric8</groupId>
+        <artifactId>kubernetes-client-bom</artifactId>
+        <version>${fabric8.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>io.javaoperatorsdk</groupId>
+        <artifactId>operator-framework</artifactId>
+        <version>${josdk.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <build>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-surefire-plugin</artifactId>
+          <version>3.5.4</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-failsafe-plugin</artifactId>
+          <version>3.5.4</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.avro</groupId>
+          <artifactId>avro-maven-plugin</artifactId>
+          <version>${avro.version}</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-shade-plugin</artifactId>
+          <version>3.6.1</version>
+        </plugin>
+      </plugins>
+    </pluginManagement>
+  </build>
+</project>

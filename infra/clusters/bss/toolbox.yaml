@@ -1,0 +1,52 @@
+# Pod "toolbox" con las herramientas de Kafka y el certificado de lab-admin.
+# Sirve para inspeccionar el cluster desde dentro (p. ej. volcar _schemas) ahora que
+# no hay listener en claro. Patrón habitual en clusters con mTLS.
+# Reutiliza la imagen de Kafka de Strimzi, que ya está descargada en la VM.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-toolbox
+  namespace: bss
+  labels:
+    app: kafka-toolbox
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka-toolbox
+  template:
+    metadata:
+      labels:
+        app: kafka-toolbox
+    spec:
+      containers:
+        - name: toolbox
+          image: quay.io/strimzi/kafka:0.47.0-kafka-4.0.0   # Fase 5: herramientas de la misma versión que el broker
+          command: ["/bin/bash", "-c"]
+          # Genera /tmp/client.properties con las contraseñas de los PKCS12 y se queda en espera.
+          args:
+            - |
+              cat > /tmp/client.properties <<EOF
+              security.protocol=SSL
+              ssl.truststore.type=PKCS12
+              ssl.truststore.location=/certs/ca/ca.p12
+              ssl.truststore.password=$(cat /certs/ca/ca.password)
+              ssl.keystore.type=PKCS12
+              ssl.keystore.location=/certs/user/user.p12
+              ssl.keystore.password=$(cat /certs/user/user.password)
+              EOF
+              exec sleep infinity
+          env:
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xms128m -Xmx256m"
+          volumeMounts:
+            - { name: cluster-ca, mountPath: /certs/ca, readOnly: true }
+            - { name: user-cert, mountPath: /certs/user, readOnly: true }
+          resources:
+            requests: { memory: 64Mi, cpu: 10m }
+            limits:   { memory: 512Mi, cpu: "1" }
+      volumes:
+        - name: cluster-ca
+          secret: { secretName: bss-cluster-ca-cert }   # CA que firma los certificados del broker
+        - name: user-cert
+          secret: { secretName: lab-admin }              # certificado de cliente (KafkaUser)

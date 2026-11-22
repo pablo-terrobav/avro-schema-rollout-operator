@@ -1,0 +1,94 @@
+# Modo Docker Compose (docs/diario/08, fase 3): Kafka + Schema Registry + los seis procesos en vivo, sin Kubernetes.
+#   make demo-up      arranca (construye la imagen la primera vez)
+#   make demo         ejecuta las demostraciones (demos/), cada una termina en ✅ o ❌
+#   make demo-down    para y borra los datos
+# Las órdenes y las comprobaciones se dan dentro de un proceso en marcha:
+#   docker compose exec coordinator avro-rollout rollout /config/demo.properties status
+#   docker compose exec coordinator avro-rollout await /config/demo.properties rollout subject=… status=COMPLETED
+name: avro-schema-rollout
+
+x-platform: &platform
+  image: ${PLATFORM_IMAGE}
+  build: .
+  volumes:
+    - ./config/compose:/config:ro
+    - ./.demo:/demo              # buzón de avisos (outbox/) y ficheros de las demostraciones (p. ej. lectores)
+  depends_on:
+    setup:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
+services:
+  kafka:
+    image: ${KAFKA_IMAGE}
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Con autorizador, como Strimzi, para que el lineage pueda llamar a describeAcls (sin ACLs: todo permitido)
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND: "true"
+      KAFKA_SUPER_USERS: User:ANONYMOUS
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  schema-registry:
+    image: ${SR_IMAGE}
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${DEMO_SR_PORT}:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka:19092
+      SCHEMA_REGISTRY_HEAP_OPTS: -Xmx256m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/subjects >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Una vez: los seis topics de plataforma y sus contratos (FORWARD_TRANSITIVE). Idempotente.
+  setup:
+    image: ${PLATFORM_IMAGE}
+    build: .
+    command: ["setup", "/config/demo.properties", "/app/contract"]
+    volumes:
+      - ./config/compose:/config:ro
+    depends_on:
+      schema-registry:
+        condition: service_healthy
+
+  # Los seis procesos, en vivo, como en producción: nadie los lanza a mano
+  watcher:
+    <<: *platform
+    command: ["run", "/config/demo.properties"]
+  assessor:
+    <<: *platform
+    command: ["assess-live", "/config/demo.properties"]
+  coordinator:
+    <<: *platform
+    command: ["coordinate-live", "/config/demo.properties"]
+  notifier:
+    <<: *platform
+    command: ["notify-live", "/config/demo.properties"]
+  lineage:
+    <<: *platform
+    command: ["lineage-live", "/config/demo.properties"]
+  topics:
+    <<: *platform
+    command: ["topics-live", "/config/demo.properties"]

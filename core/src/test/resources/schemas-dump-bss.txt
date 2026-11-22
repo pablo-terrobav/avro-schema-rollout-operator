@@ -1,0 +1,22 @@
+# Volcado real de _schemas del cluster bss (Fase 1 + prueba de la Fase 2), capturado con 'make bss-schemas-raw'.
+# Formato de kafka-console-consumer: CreateTime | Offset | clave | valor ('null' = sin valor / tombstone).
+CreateTime:1794341559378 | Offset:0 | {"keytype":"NOOP","magic":0} | null
+CreateTime:1794341562903 | Offset:1 | {"keytype":"NOOP","magic":0} | null
+CreateTime:1794341586680 | Offset:2 | {"keytype":"CONFIG","subject":"bss.customers.accountcreated.v1-value","magic":0} | {"subject":"bss.customers.accountcreated.v1-value","compatibilityLevel":"FORWARD"}
+CreateTime:1794341586796 | Offset:3 | {"keytype":"SCHEMA","subject":"bss.customers.accountcreated.v1-value","version":1,"magic":1} | {"subject":"bss.customers.accountcreated.v1-value","version":1,"id":1,"schema":"{\"type\":\"record\",\"name\":\"AccountCreated\",\"namespace\":\"lab.customers\",\"fields\":[{\"name\":\"id\",\"type\":\"string\"},{\"name\":\"legacyChannel\",\"type\":\"string\"}]}","deleted":false}
+CreateTime:1794341586905 | Offset:4 | {"keytype":"CONFIG","subject":"bss.customers.accountcreated.v1-value","magic":0} | {"subject":"bss.customers.accountcreated.v1-value","compatibilityLevel":"BACKWARD"}
+CreateTime:1794341586923 | Offset:5 | {"keytype":"SCHEMA","subject":"bss.customers.accountcreated.v1-value","version":2,"magic":1} | {"subject":"bss.customers.accountcreated.v1-value","version":2,"id":2,"schema":"{\"type\":\"record\",\"name\":\"AccountCreated\",\"namespace\":\"lab.customers\",\"fields\":[{\"name\":\"id\",\"type\":\"string\"}]}","deleted":false}
+CreateTime:1794341586942 | Offset:6 | {"keytype":"CONFIG","subject":"bss.customers.accountcreated.v1-value","magic":0} | {"subject":"bss.customers.accountcreated.v1-value","compatibilityLevel":"FORWARD"}
+CreateTime:1794341586970 | Offset:7 | {"keytype":"SCHEMA","subject":"bss.customers.accountdeleted.v1-value","version":1,"magic":1} | {"subject":"bss.customers.accountdeleted.v1-value","version":1,"id":3,"schema":"{\"type\":\"record\",\"name\":\"AccountDeleted\",\"namespace\":\"lab.customers\",\"fields\":[{\"name\":\"id\",\"type\":\"string\"}]}","deleted":false}
+CreateTime:1794341586997 | Offset:8 | {"keytype":"MODE","subject":"bss.customers.accountdeleted.v1-value","magic":0} | {"subject":"bss.customers.accountdeleted.v1-value","mode":"READONLY"}
+CreateTime:1794341587024 | Offset:9 | {"keytype":"MODE","subject":"bss.customers.accountdeleted.v1-value","magic":0} | {"subject":"bss.customers.accountdeleted.v1-value","mode":"READWRITE"}
+CreateTime:1794341587051 | Offset:10 | {"keytype":"SCHEMA","subject":"bss.customers.accountcreated.v1-value","version":1,"magic":1} | {"subject":"bss.customers.accountcreated.v1-value","version":1,"id":1,"schema":"{\"type\":\"record\",\"name\":\"AccountCreated\",\"namespace\":\"lab.customers\",\"fields\":[{\"name\":\"id\",\"type\":\"string\"},{\"name\":\"legacyChannel\",\"type\":\"string\"}]}","deleted":true}
+CreateTime:1794341587074 | Offset:11 | {"keytype":"SCHEMA","subject":"bss.customers.accountcreated.v1-value","version":1,"magic":1} | null
+CreateTime:1794341587103 | Offset:12 | {"keytype":"DELETE_SUBJECT","subject":"bss.customers.accountdeleted.v1-value","magic":0} | {"subject":"bss.customers.accountdeleted.v1-value","version":1}
+CreateTime:1794341587128 | Offset:13 | {"keytype":"CONFIG","magic":0} | {"compatibilityLevel":"FORWARD"}
+CreateTime:1794341587151 | Offset:14 | {"keytype":"CONFIG","magic":0} | {"compatibilityLevel":"BACKWARD"}
+CreateTime:1794341996980 | Offset:15 | {"keytype":"NOOP","magic":0} | null
+CreateTime:1794342000173 | Offset:16 | {"keytype":"NOOP","magic":0} | null
+CreateTime:1794342053519 | Offset:17 | {"keytype":"SCHEMA","subject":"bss.lab.ping.v1-value","version":1,"magic":1} | {"subject":"bss.lab.ping.v1-value","version":1,"id":4,"schema":"{\"type\":\"record\",\"name\":\"Ping\",\"namespace\":\"lab\",\"fields\":[{\"name\":\"id\",\"type\":\"string\"}]}","deleted":false}
+CreateTime:1794342202540 | Offset:18 | {"keytype":"NOOP","magic":0} | null
+CreateTime:1794342476761 | Offset:19 | {"keytype":"NOOP","magic":0} | null

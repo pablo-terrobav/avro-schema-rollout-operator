@@ -1,0 +1,1377 @@
+# Fases: camino a la publicación y al operador
+
+> **Diario de las fases** que llevan el proyecto a su publicación y al operador. Las fases ya cerradas se dejan como se escribieron: el estado actual está en [la guía](../guia/). Las referencias `docs/0N` son los documentos de esta carpeta.
+
+> Proyecto personal y privado. No publicar ni compartir.
+
+Este documento sigue, fase a fase, el plan acordado en [`docs/07`](07-sintesis-e2e.md) §10.3. Cada fase se documenta
+**al terminarla**, siempre con la misma estructura: objetivo, qué se hizo, cómo se prueba, qué se encontró y qué
+queda.
+
+No hay que confundirlas con las fases del laboratorio de [`docs/05`](05-laboratorio-strimzi.md) (Fase 0 a Fase 7):
+aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirlo en un operador.
+
+## Estado
+
+| Fase | Qué | Estado |
+|---|---|---|
+| 1 | Tests de integración con Testcontainers | ✅ Hecha (2026-11-21) |
+| 2 | Reorganizar el Java (paquetes por proceso, partir `RolloutEngine`, correcciones C-1 a C-6) | ✅ Hecha (2026-11-21) |
+| 3 | Modo Docker Compose y demostraciones autoverificables | ✅ Hecha (2026-11-21) |
+| 4 | Lab de Strimzi portable y operador de Kubernetes (4a: lab y plataforma dentro del cluster; 4b: operador) | ✅ Completada (2026-11-21) |
+| 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
+
+La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
+
+---
+
+## Fase 1: tests de integración (✅ 2026-11-21)
+
+**Objetivo.** Tener una red de seguridad que pruebe los procesos reales contra Kafka y Schema Registry antes de mover
+nada en la fase 2, y que funcione en cualquier máquina y en un CI.
+
+**Qué son.** Tests que arrancan, desde el propio test, un broker Kafka y un Schema Registry de verdad en Docker
+(Testcontainers) y ejecutan los procesos reales (`*Command`) contra ellos. Comprueban lo que los tests unitarios no
+pueden: que los procesos se encadenan por Kafka, que la serialización con los contratos registrados funciona y que
+relanzar cualquier proceso no duplica nada.
+
+**Cómo se ejecutan.** `make it` (o `mvn verify` en `watcher/`). Necesitan un Docker: en este Mac, un perfil de Colima
+propio, `testcontainers` (`make it-up` lo arranca, `make it-down` lo para), separado del `default`. `make watcher-build`
+y `mvn test` siguen sin Docker y sin tests de integración. Tardan en torno a un minuto, más la primera descarga de
+imágenes.
+
+**El entorno.** Un único Kafka (imagen `apache/kafka:4.0.0`, KRaft, con autorizador para que `describeAcls` funcione
+como en Strimzi) y un SR 7.9.11, compartidos por todos los tests. Cada test usa su propio nombre de cluster (`itw`,
+`itt`, `itl`, `itr`), así que sus topics de plataforma y de tenant son solo suyos; sus contratos se registran
+`FORWARD_TRANSITIVE`, como en el lab. Sin mTLS: el resto de la configuración de los clientes es la de producción.
+
+| Test | Qué comprueba |
+|---|---|
+| `WatcherIT` | Arranque en frío → una foto por subject. Relanzar sin cambios → nada (el checkpoint sale del propio topic de hechos). Versión nueva → un `VERSION_REGISTERED` con su texto, una sola vez |
+| `TopicsIT` | Alta, particiones, config propia y baja de un tenant topic → un hecho cada una; un topic `platform` se ignora; relanzar no duplica |
+| `LineageIT` | Consumer group con offsets, ACL `WRITE`, productor activo (`describeProducers`) y schema id en el wire → `lineagefacts`; relanzar no duplica. Un tercer test, desactivado, documenta C-6 |
+| `RolloutFlowIT` | La excepción `BACKWARD` entera (lo de `scenarios/11` y `12`, pero comprobándose sola): declaración (y rechazo de una segunda), ventana con la v2, evaluación `BACKWARD_ONLY` y cierre de ventana, `ANNOUNCED`, ack `VERIFIED` rechazado y después aceptado, release antes de `READY` rechazado, `READY`, `RELEASED`, `COMPLETED`, y el notificador con un canal caído que se reintenta. Cada proceso se relanza para comprobar que no duplica |
+
+**Cambios en el código para poder probarlo** (sin cambiar el comportamiento):
+- `Main.publishOnce`: una pasada del Watcher que termina al llegar al final de `_schemas`. `run` es lo mismo, pero en vivo.
+- `CoordinatorCommand.order`: la orden sin `System.exit`; lanza la excepción del rechazo. `rollout` (la línea de comandos) la llama y sale con código 1, como antes.
+- `pom.xml`: Testcontainers 2.0.5 y failsafe (solo en tests), y `jackson-annotations` 2.20, que necesita Testcontainers (Avro trae la 2.14; es un jar de anotaciones, compatible hacia atrás).
+
+**Lo que encontraron:** C-6 (`docs/07` §8.2): el índice de schema ids del wire ignora la foto `STATE_OBSERVED`.
+
+**Lo que no cubren todavía:** los modos en vivo (`*-live`, el `run` del Watcher), la monitorización tras el release
+(`MonitoringProbe`, que necesita un consumer group con lag), `ROLLOUT_OVERDUE` con el reloj simulado y la rotura de
+la entrega por reintentos agotados. Los añadimos si hacen falta antes del paso 2.
+
+---
+
+## Fase 2: reorganizar el Java (✅ 2026-11-21)
+
+> Esta sección es, por ahora, **el diseño**: no se ha tocado código. Cuando lo revisemos y se cierren las decisiones
+> de §2.10, se ejecuta por pasos (§2.9) y al terminar se completa con lo que se hizo, cómo se probó y qué se encontró.
+
+### 2.1 Objetivo
+
+Dejar el código como un proyecto que se pueda publicar y del que pueda salir el operador:
+
+- que cada proceso se encuentre en su sitio y se entienda solo,
+- que la lógica (los motores) no dependa de Kafka, de la línea de comandos ni del reloj del sistema, para que el
+  operador la reutilice tal cual,
+- que cada cosa de E/S se haga de una sola forma,
+- y aplicar las correcciones C-1 a C-6 (`docs/07` §8.2).
+
+Todo **sin cambiar nada hacia fuera**: los mismos subcomandos, ficheros `.properties`, opciones `-D`, topics, contratos
+y `eventId`. Los escenarios, el `Makefile` y el lab tienen que seguir funcionando igual.
+
+### 2.2 Lo que hay hoy
+
+43 clases y unas 5.650 líneas, en 7 paquetes `lab.*`:
+
+| Paquete | Clases | Qué hay |
+|---|---|---|
+| `lab.avrowatcher` | 21 | El Watcher, **la E/S de los seis procesos**, la línea de comandos y utilidades que usan todos |
+| `lab.assessor` | 7 | Motor de evaluación y clasificador de compatibilidad |
+| `lab.rollout` | 3 | Coordinador (`RolloutEngine`, 631 líneas) y el libro de rollouts del evaluador |
+| `lab.lineage` | 4 | Proyecciones de lineage y del wire, nomenclatura de topics |
+| `lab.topics` | 1 | Proyección de topics |
+| `lab.notify` | 7 | Planificadores de avisos, entrega, plantillas, buzón |
+
+**Los problemas, de más a menos importantes:**
+
+1. **`lab.avrowatcher` es un cajón de sastre.** Se llama como el Watcher, pero contiene la E/S de todos los procesos
+   y utilidades comunes (`EventIds`, `SubjectRefs`, `Fingerprints`). Por eso todos los paquetes dependen de él.
+2. **Los motores se conocen entre sí.** El coordinador usa el clasificador del evaluador; el notificador lee el estado
+   interno del coordinador (`RolloutEngine.State`) y una constante del evaluador; topics usa la nomenclatura de
+   lineage. Un cambio en uno se propaga a otros.
+3. **`RolloutEngine` hace seis cosas:** el modelo (estados), el *fold* de los eventos, las 8 órdenes, las 4
+   observaciones (evaluaciones, lineage, wire, monitorización), el reloj y la construcción de eventos.
+4. **Hay dos *folds* de `rolloutevents`:** el de `RolloutEngine` (que usan coordinador y notificador) y
+   `RolloutLedger` (que usa el evaluador). Tienen fines distintos, pero viven en sitios distintos y sin relación visible.
+5. **Código repetido en la E/S:** "leer un topic entero" está copiado unas 12 veces; "publicar en síncrono sin
+   duplicar por `eventId`", 7; el reloj simulado (`-Drollout.now`), 2.
+6. **Configuración dispersa:** 14 opciones `-D` leídas con `System.getProperty` en 5 clases. `WatcherConfig` la usan los seis procesos.
+7. **Las órdenes llegan como texto** (`clave=valor`). El operador necesitará órdenes tipadas.
+8. **Nombres de laboratorio:** paquete `lab`, jar `avro-watcher.jar`, `WatcherConfig`, la versión `0.4.0` escrita a
+   mano en `Main`.
+
+Lo que está bien y se mantiene: los motores ya son puros en su mayoría (reciben hechos y devuelven eventos), los
+`eventId` son deterministas y hay 156 tests unitarios y 13 de integración.
+
+### 2.3 Principios
+
+1. **Núcleo puro.** Los motores no usan Kafka, el SR, `System.getProperty` ni `Instant.now()`. Reciben hechos, órdenes
+   y la hora, y devuelven eventos.
+2. **Un paquete por proceso.** Cada uno tiene su motor (puro) y su proceso (la E/S).
+3. **Las dependencias van en una sola dirección:** línea de comandos (y mañana el operador) → procesos → motores →
+   común y contrato. Los motores no se conocen entre sí: se comunican solo por los eventos del contrato, como ya hacen
+   los procesos a través de Kafka.
+4. **Una sola forma de hacer cada cosa de E/S:** leer un topic, publicar, construir clientes, leer la configuración.
+5. **Órdenes tipadas.** La línea de comandos de hoy y el operador de mañana traducen a las mismas órdenes.
+6. **Nada cambia hacia fuera** (§2.1). En particular, los `eventId` y el `source.component` de cada evento: si
+   cambiaran, un proceso relanzado no reconocería lo que ya publicó y duplicaría.
+
+### 2.4 La estructura propuesta
+
+**Módulos Maven** (en lugar del único módulo `watcher/` de hoy):
+
+```
+contract/   los .avsc (ya existe) + su pom: genera las clases Avro una vez, para todos
+core/       los motores puros. Depende solo de contract y de Avro: si alguien importa Kafka aquí, no compila
+runtime/    los procesos: clientes Kafka y SR, lectura y publicación, configuración, reloj
+cli/        la línea de comandos y el jar ejecutable (sustituye a watcher/)
+operator/   más adelante (no en esta fase)
+```
+
+La ventaja frente a un solo módulo es que la regla "el núcleo no toca Kafka" la comprueba el compilador, y que el
+operador podrá depender de `core` y `runtime` sin arrastrar la línea de comandos. El coste es más ficheros `pom.xml`
+y cambiar la ruta del jar en el `Makefile` y los escenarios (una variable, `WATCHER_JAR`).
+
+**Paquetes** (`<base>` es el paquete raíz definitivo, §2.10):
+
+| Paquete | Módulo | Contenido (de dónde sale) |
+|---|---|---|
+| `<base>.common` | core | `EventIds`, `SubjectRefs`, `Fingerprints`, `TopicNames`, el clasificador de compatibilidad (`CompatibilityClassifier`, `ChangeClass`, `Classification`), `PlatformTopics` (los nombres `<cluster>.platform.*.v1`, hoy en `WatcherConfig`) |
+| `<base>.watcher` | core | `SchemasProjection`, `SchemasRecord`, `SchemasRecordParser`, `Pipeline` |
+| `<base>.assessor` | core | `AssessmentEngine`, `WireAssessor`, `TopicAssessor`, `RolloutCoverage` |
+| `<base>.rollout` | core | `RolloutEngine` partido (§2.5), `RolloutLedger` |
+| `<base>.lineage` | core | `LineageProjection`, `WireProjection`, `Snapshot` |
+| `<base>.topics` | core | `TopicProjection` |
+| `<base>.notify` | core | `NotificationPlanner`, `AssessmentNotificationPlanner`, `Notifier`, `TemplateRenderer`, `Channel` |
+| `<base>.runtime` | runtime | `ProcessConfig` (hoy `WatcherConfig`), `Settings`, `Clients`, `TopicReader`, `EventPublisher`, `Clocks` (§2.6) |
+| `<base>.runtime.<proceso>` | runtime | Un proceso por paquete: `WatcherProcess` (+ `Checkpoint`), `AssessorProcess`, `CoordinatorProcess` (+ `MonitoringProbe`), `NotifierProcess` (+ `OutboxChannel`), `LineageProcess` (+ `WireSampler`), `TopicsProcess` |
+| `<base>.cli` | cli | `Main`, `Loop`, `ClassifyCommand` y los subcomandos de diagnóstico (`dump`, `replay`, `status`, `lineage-graph`, `topics-list`) |
+
+Los tests se mueven con su clase. Los de integración van a `runtime`.
+
+### 2.5 Partir `RolloutEngine`
+
+| Pieza | Qué hace | Hoy |
+|---|---|---|
+| `RolloutState` | El estado de un rollout (estado, participantes, fechas, versión anunciada…). **Solo lectura** hacia fuera | `RolloutEngine.State`, con campos públicos modificables |
+| `RolloutProjection` | El *fold*: aplica un evento al estado. Es lo único que lo modifica | `RolloutEngine.apply` |
+| `RolloutOrders` | Las órdenes de personas (pedir, aprobar, ack, waiver, ampliar, liberar, revertir, completar, cancelar): validan contra el estado y devuelven los eventos aceptados o lanzan el rechazo | 9 métodos de `RolloutEngine` |
+| `RolloutOrder` | Las órdenes como datos tipados (un `record` por orden) | Hoy no existe: llegan como `String[]` |
+| `AckVerifier` | La comprobación de un ack `VERIFIED`. **Aquí entra C-1** | Dentro de `submitAck` |
+| `RolloutObservations` | Lo que el coordinador observa: evaluaciones (anuncio), lineage (participantes), wire (violación, liberación), monitorización (anomalías, cierre) | 4 métodos de `RolloutEngine` |
+| `RolloutClock` | Lo que solo depende de la hora: vencimientos y fin de la monitorización | `RolloutEngine.tick` |
+| `RolloutEvents` | Construcción de los eventos (cabecera, `eventId`, `SubjectRef`) | `RolloutEngine.emit` |
+| `RolloutPolicy` | Preaviso mínimo, aprobación obligatoria, ventana de monitorización, umbral de lag | `RolloutEngine.Policy` |
+
+`RolloutEngine` se queda como una **fachada fina** que compone estas piezas, con los mismos métodos de hoy. Así
+`RolloutEngineTest` (la red de seguridad más grande del coordinador) sigue funcionando sin cambios mientras se parte.
+
+`RolloutLedger` sigue siendo una proyección aparte (responde a "¿había un rollout aprobado o `READY` en este
+instante?", por intervalos de tiempo), pero pasa a vivir junto a `RolloutProjection` y ambas se documentan como "las
+dos lecturas de `rolloutevents`". El notificador deja de usar el coordinador entero: le basta `RolloutProjection`.
+
+### 2.6 La E/S común (`runtime`)
+
+| Pieza | Sustituye a |
+|---|---|
+| `TopicReader.readAll(topic)`: lee un topic entero, todas las particiones, y termina | Las ~12 copias del bucle `partitionsFor` / `seekToBeginning` / `endOffsets` |
+| `EventPublisher`: envío síncrono, no publica un `eventId` que ya está, clave según la familia | Las 7 copias de `send(...).get()` con su gestión de errores |
+| `Clients`: una fábrica genérica (consumidor y productor por familia) | 14 métodos casi iguales |
+| `ProcessConfig`: cluster, conexión a Kafka y SR, nombres de topics | `WatcherConfig` (mismo fichero `.properties`) |
+| `Settings`: los ajustes de cada proceso, tipados, leídos del `.properties` y **sobrescribibles con `-D`** como hoy | Las 14 lecturas de `System.getProperty` repartidas por el código |
+| `Clocks`: el reloj del sistema, o uno fijo con `-Drollout.now` | Las 2 lecturas de `rollout.now` y los `Instant.now()` de los procesos |
+| `Process`: cada proceso con `runOnce()`; los modos en vivo son `runOnce()` en bucle (`Loop`) | Hoy cada `*Command` lo resuelve a su manera |
+
+### 2.7 Las correcciones que entran
+
+| # | Qué | Cómo |
+|---|---|---|
+| C-6 | El índice de ids del wire ignora la foto | **Lo primero, solo** (el test ya existe): `idIndex` lee también `STATE_OBSERVED`, que lleva versión, schema id y fingerprint |
+| C-5 | Fuentes Avro desactualizadas en el IDE | Lo resuelve el módulo `contract`: las clases se generan en un solo sitio. Y se documenta el problema P-05 del IDE |
+| C-1 | `VERIFIED` frente a todas las vivas del SR | `AckVerifier` comprueba la versión nueva y las que el wire ha visto desde el suelo hacia arriba. **Decisión pendiente:** qué hacer si todavía no hay datos del wire (§2.10) |
+| C-3 | Texto del anuncio sobre los tipos de ack | Plantilla: cuándo usar `VERIFIED`, `DECLARED` y `NOT_AFFECTED` (acuerdo A-3) |
+| C-4 | "La vN es el nuevo suelo" en el aviso de completado | Plantilla: no afirmarlo; el suelo lo dice el wire |
+| C-2 | ¿`vsLive` o el wire en las reglas? | **No es código, es criterio:** propongo dejarla abierta y decidirla aparte, porque cambia qué cambios se consideran peligrosos |
+
+### 2.8 Pensando en el operador
+
+Esta fase no escribe nada del operador, pero lo deja preparado:
+
+- El operador **reutiliza `core` y `runtime`**. Reconciliar un `SchemaRollout` será: leer su `spec`, convertirlo en
+  un `RolloutOrder`, pasarlo por `RolloutOrders` y publicar los eventos aceptados. El `status` sale de
+  `RolloutProjection`.
+- **Rechazar una orden antes de guardarla** (el *admission webhook*) es llamar a `RolloutOrders` sin publicar.
+- Cada componente que despliegue un `SchemaGovernance` es un `Process`; su `ProcessConfig` y sus `Settings` saldrán
+  del recurso en lugar de un fichero.
+
+### 2.9 Cómo se hará
+
+En pasos cortos, cada uno cerrado con `make it` en verde (unitarios e integración):
+
+| Paso | Qué | Riesgo |
+|---|---|---|
+| 0 | C-6 | Bajo: un método y un test que ya existe |
+| 1 | Módulos Maven: mover las clases **sin renombrar nada**; `WATCHER_JAR` apunta al nuevo jar | Medio: muchos ficheros movidos, pero sin cambiar código |
+| 2 | `common` y E/S común (`TopicReader`, `EventPublisher`, `Clients`, `Settings`, `Clocks`) | Medio: toca los seis procesos |
+| 3 | Romper las dependencias entre motores (§2.2, punto 2) | Bajo |
+| 4 | Partir `RolloutEngine` detrás de su fachada | Medio: lo cubre `RolloutEngineTest` |
+| 5 | Órdenes tipadas (`RolloutOrder`); la línea de comandos traduce a ellas | Bajo |
+| 6 | Nombres definitivos (paquete raíz, jar, versión desde el `pom`) | Bajo, pero toca todo |
+| 7 | C-1, C-3, C-4 | Bajo: cambian comportamiento, con tests nuevos |
+| 8 | Comprobación en el lab: un par de escenarios contra Strimzi, y documentar la fase | — |
+
+**Fuera de esta fase:** el código del operador, el modo Docker Compose y los tests de los modos en vivo.
+
+### 2.10 Decisiones (cerradas el 2026-11-21)
+
+Se aceptaron las cinco recomendaciones: módulos Maven; el paquete `lab` se mantiene hasta la fase 5; C-1 sin datos del
+wire usa la nueva y la anterior; C-2 sigue abierta; `watcher/` desaparece y `docs/05` solo lleva una nota.
+Lo que sigue es el texto original de la propuesta.
+
+1. **¿Módulos Maven o un solo módulo con paquetes?** Recomiendo módulos (§2.4).
+2. **El paquete raíz y el nombre.** Va unido al nombre del proyecto (`docs/07` §10.4: "avro-notifications-operator"
+   se queda corto). Renombrar dos veces es trabajo tirado, así que convendría decidirlo antes del paso 6. Si no, se
+   mantiene `lab` hasta la fase 5.
+3. **C-1 sin datos del wire.** Si el sampler aún no ha visto nada del subject, ¿con qué versiones se comprueba el
+   lector? Propuesta: la nueva y la anterior (lo mínimo que tiene sentido), y el resultado lo dice en sus motivos.
+4. **C-2:** ¿se deja abierta, como propongo, o se decide en esta fase?
+5. **La carpeta `watcher/`** desaparece (pasa a `contract/`, `core/`, `runtime/` y `cli/`). `docs/05` es historia y
+   seguirá nombrando las rutas antiguas: propongo no reescribirlo y añadir una nota al principio.
+
+### 2.11 Qué se hizo
+
+Los nueve pasos de §2.9, cada uno cerrado con unitarios e integración en verde.
+
+| Paso | Resultado |
+|---|---|
+| 0 | **C-6:** `WireSampler.idIndex` lee también las versiones de la foto `STATE_OBSERVED`. El test de LineageIT que estaba desactivado vuelve a pasar |
+| 1 | **4 módulos Maven** bajo un `pom.xml` padre (versión 0.4.0): `contract` (genera las clases Avro), `core` (motores puros), `runtime` (E/S con Kafka y los tests de integración) y `cli` (`Main`, `classify` y el jar `cli/target/avro-watcher.jar`). `watcher/` desaparece; los `.properties` pasan a `config/`. El `Makefile`, los escenarios y `scripts/new-cluster.sh` apuntan a las rutas nuevas |
+| 2 | **E/S común en `runtime`:** `TopicReader` (leer un topic hasta el final), `EventPublisher` (publicar saltándose lo ya publicado, por `eventId`), `Clients` (fábricas genéricas; los `client.id` no cambian) y `Settings` (fichero + `-D`, con la tabla de las 14 claves en su Javadoc). Un subpaquete por proceso (`lab.runtime.watcher`, `.assessor`, `.coordinator`, `.notifier`, `.lineage`, `.topics`). No hizo falta una clase `Clocks`: el reloj simulado sale de `Settings.rolloutClock()` y `Pipeline` recibe un `Clock` |
+| 3 | **Sin dependencias cruzadas entre motores:** lo compartido pasa a `lab.common` (`CompatibilityClassifier`, `TopicNames`, `Rulesets`) y a `lab.rollout.model`. Ahora cada paquete de `core` solo depende de `lab.common` y, si lee rollouts, de `lab.rollout.model` |
+| 4 | **`RolloutEngine` partido** (631 líneas en una clase → 11 clases, ninguna de más de 250 líneas). `RolloutEngine` queda como fachada con la misma API, sobre `RolloutProjection` + `RolloutState` (estado), `RolloutOrders` (órdenes), `RolloutObservations` (assessments, lineage, wire y monitorización), `RolloutClock` (vencimientos), `RolloutEvents` (construcción e ids), `AckVerifier` (acks), y `RolloutPolicy`, `GroupHealth` y `WireEvidence`. El notificador usa ya solo `RolloutProjection`: no necesita el coordinador para saber el estado |
+| 5 | **Órdenes tipadas:** `RolloutOrder` es una interfaz *sealed* con un record por orden (`Request`, `Approve`, `Ack`, `Waive`, `Extend`, `Released`, `Rollback`, `Complete`, `Cancel`). `RolloutOrders.handle(order, …)` las valida. La línea de comandos solo traduce `clave=valor` a un `RolloutOrder` (`CoordinatorProcess.parse`). El operador hará lo mismo con el `spec` de un recurso |
+| 6 | **Nombres y versión:** la versión de `source.version` sale del `pom` (filtrado de recursos: `runtime/src/main/resources/lab/runtime/build.properties`) y no de una constante. Las clases de E/S pasan de `*Command` a `*Process`, y `WatcherConfig` a `ProcessConfig`. El paquete raíz `lab` y el nombre del jar no cambian hasta la fase 5 |
+| 7 | **C-1, C-3, C-4** (abajo) con 9 tests nuevos en `AckVerifierTest` |
+| 8 | Comprobación en el lab y esta documentación |
+
+**C-1.** Un ack `VERIFIED` se comprueba contra las versiones del **suelo del wire a la anunciada**, ambas incluidas (`AckVerifier.writersFor`). Entran todas las del rango y no solo las muestreadas, porque el sampler mira los últimos registros y una intermedia puede estar más atrás. Las soft-deleted también cuentan, porque pueden seguir en los topics. Sin datos del wire, se usan la anunciada y la anterior. Si el suelo va por delante de la anunciada, se toman también la anunciada y la anterior, nunca un rango vacío (que sería "nada que comprobar = aceptado"). El coordinador imprime contra qué versiones comprueba y por qué. Antes se comprobaba contra todas las vivas del SR, y se podía rechazar a un consumidor preparado por una versión que ya no circula. El test `unLectorPreparadoSeAceptaAunqueNoLeaUnaVersionQueYaNoCircula` muestra el caso.
+
+**C-3.** El anuncio explica cuándo usar cada tipo de ack: `VERIFIED` si el consumidor lee con un esquema propio, `DECLARED` si lee sin esquema fijo (GenericRecord, Connect, ksqlDB, Flink) y `NOT_AFFECTED` si no deserializa.
+
+**C-4.** El aviso de "completado" ya no dice que la versión sea "el nuevo suelo". Dice que los mensajes anteriores pueden seguir en los topics hasta caducar, y que el suelo real lo da el sampler del wire.
+
+### 2.12 Cómo se prueba
+
+```bash
+make it               # 165 unitarios (core) + 13 de integración en 4 suites (runtime), Testcontainers
+make watcher-build    # solo compila y pasa los unitarios
+```
+
+Que `core` no use Kafka ya no es una convención: lo comprueba Maven, porque `core/pom.xml` no depende de `kafka-clients`
+y una clase que lo importara no compilaría.
+
+**En el lab (2026-11-21):** con el jar nuevo se lanzó cada proceso dos veces contra `bss`, con los datos acumulados en
+10 días (`run`, `assess`, `coordinate`, `notify`, `lineage`, `topics`). La primera vuelta publicó lo pendiente de esos
+días: 2 transiciones de `_schemas` (una por un hueco de compactación), 3 evaluaciones, 23 hechos de lineage y 3 de
+topics. **La segunda vuelta publicó 0 en todos.** El coordinador nuevo reconstruye los rollouts que dejó el código viejo y no
+ve nada pendiente (0 eventos). No se repitieron los escenarios de rollout (11-16): no son repetibles sobre un lab que ya los ha
+ejecutado, porque la versión ya está registrada y no se anuncia otra vez. Eso es lo que resuelve la fase 3. El flujo
+completo lo cubre `RolloutFlowIT`.
+
+### 2.13 Qué se encontró
+
+- **`scripts/new-cluster.sh` no estaba al día:** solo generaba el `.properties` del Watcher y no los de los otros cinco
+  procesos. Ahora genera los seis, y regenerar los de `cdr` da ficheros idénticos a los que hay.
+- **Cambio menor de comportamiento:** `Settings.flag` usa `Boolean.parseBoolean`, así que cualquier valor distinto de
+  `true` desactiva el flag. Antes, `lineage.wire=no` dejaba el wire activo, porque solo `false` lo desactivaba.
+- **Al probar en el lab hay que usar el `.properties` de cada proceso:** con el del Watcher, `lineage` falla con
+  `ClusterAuthorizationException`, porque el usuario `avro-watcher` no tiene ACLs de cluster. Las ACLs funcionan como
+  deben.
+- **Lab:** los `KafkaTopic` del lab siguen con los nombres de tenant de antes del marco hipotético, y queda el topic de
+  prueba `bss.platform.schemafacts.v1.coldtest`. Se limpian en la fase 4, al rehacer el lab.
+
+### 2.14 Qué queda
+
+- **C-2** sigue abierta: ¿debe `vsLive` decidir las reglas, o lo que hay en el wire?
+- El paquete raíz (`lab`), el `groupId` y el nombre del jar se renombran en la fase 5, con el nombre definitivo.
+- Los modos en vivo (`*-live`) siguen sin tests de integración.
+
+## Fase 3: modo Docker Compose y demostraciones (✅ 2026-11-21)
+
+> Diseño propuesto y aprobado el 2026-11-21 (se aceptaron las cinco recomendaciones de §3.11). Lo hecho, cómo se
+> prueba y lo encontrado está en §3.13-3.16; §3.1-3.12 es el diseño tal como se propuso.
+
+### 3.1 Objetivo
+
+Que alguien que no tiene el lab vea el núcleo del sistema funcionando **en minutos y con solo Docker**: un cambio
+BACKWARD sin rollout que se denuncia, un rollout coordinado de principio a fin, un uso prematuro, un rollback. Y que
+cada demostración **diga sola si ha salido bien** (✅ o ❌), sin tener que leer logs ni saber qué buscar.
+
+Es también lo que ejecutará el CI de la fase 5, y la base del README de inicio rápido.
+
+### 3.2 Lo que hay hoy
+
+1. **Solo funciona en el lab de Strimzi**, y el lab solo en un Mac con Colima (`docs/07` §10.2). Hacen falta Java 21,
+   Maven, kubectl, kcat, jq y 6-8 GB de RAM.
+2. **Los procesos corren en el host** (`java -jar` con certificados de `.lab/certs/`), lanzados por cada escenario en
+   segundo plano y con logs en `/tmp`.
+3. **Los 18 escenarios cuentan la historia, no enseñan:** están en orden de construcción, algunos dependen de otros
+   (14 → 15 → 16), varios no se repiten sin limpiar (lo vimos al cerrar la fase 2: el 11 no anuncia otra vez porque la
+   v2 ya está registrada) y ninguno comprueba su resultado: imprimen y la persona mira.
+4. **Siete escenarios usan `kubectl exec` en el pod toolbox** para producir y consumir en los tenant topics (el tráfico
+   que ven el lineage y el sampler del wire). Fuera de Kubernetes eso no existe.
+5. **Los tiempos se simulan** con `-Drollout.now`: cada orden con su `at=` y los ciclos con un reloj fijo. Funciona,
+   pero obliga a lanzar los procesos uno a uno en vez de dejarlos en vivo.
+6. **Lo que ya tenemos y sirve:** `LabContainers` (fase 1) monta Kafka y SR en Docker sin mTLS, con el autorizador
+   activado para que `describeAcls` funcione, y todos los procesos van bien así. Los modos `*-live` existen para los
+   seis procesos, y todos los tiempos se ajustan con `Settings` (`loop.seconds`, `rollout.monitoringSeconds`…).
+
+### 3.3 Principios
+
+- **Solo Docker en el host** (y `make`, `bash`, `curl`). Ni Java, ni Maven, ni jq: la imagen se construye dentro de
+  Docker y las comprobaciones las hace nuestro propio jar.
+- **El mismo código que en el lab.** Nada de "modo demo" en Java: cambia la configuración (conexión sin mTLS, tiempos
+  cortos), no la lógica. Lo que una demostración prueba, lo prueba del sistema real.
+- **Los procesos en vivo, como en producción.** Nadie lanza el coordinador ni el notificador a mano: las personas solo
+  dan órdenes y tocan el SR, y los procesos reaccionan solos (como en el escenario 13).
+- **Reloj real con plazos cortos**, en vez de reloj simulado: preaviso de 0 días, fecha D a un minuto, ventana de
+  monitorización de 20 s. Así la demostración es lo que de verdad pasa con el tiempo.
+- **Cada demostración independiente y repetible sin limpiar:** usa nombres propios con un sufijo por ejecución
+  (como los tests, que aíslan cada uno con su nombre de cluster). Se pueden ejecutar en cualquier orden y varias veces
+  sobre la misma pila.
+- **Se comprueban los eventos publicados**, no los logs: lo que el sistema afirma está en sus topics.
+- **Lo que solo existe con Strimzi se queda en el lab** (fase 4): mTLS, `KafkaUser` y ACLs por identidad, el Topic
+  Operator, varios clusters, y los experimentos (compactación, soft delete transitivo, upgrade).
+
+### 3.4 La pila
+
+```
+docker compose up                                                         .demo/outbox/   (los avisos, como ficheros)
+                                                                                ▲
+  kafka (KRaft) ◄──── schema-registry            watcher  assessor  coordinator  notifier  lineage  topics
+      ▲   ▲                ▲                        └──────────── la misma imagen, un contenedor por proceso ──────┘
+      │   │                │                                          (modos *-live, ciclos de 2 s)
+      │   └── setup (una vez): crea los 6 topics de plataforma y registra los contratos FORWARD_TRANSITIVE
+      │
+  demos/*.sh ── curl al SR (el "pipeline" del productor) · órdenes: docker compose run cli rollout …
+              · tráfico en los tenant topics: kafka-console-producer/consumer dentro del contenedor de kafka
+              · comprobaciones: docker compose run cli await …
+```
+
+| Servicio | Imagen | Qué hace |
+|---|---|---|
+| `kafka` | `apache/kafka:4.0.0` | Un broker KRaft, plaintext, con el autorizador de `LabContainers` (`describeAcls` responde) |
+| `schema-registry` | `confluentinc/cp-schema-registry:7.9.11` | El SR, sobre `_schemas`, con puerto publicado para `curl` |
+| `setup` | la nuestra | Una vez: topics de plataforma (3 particiones) y contratos, lo que hacen `LabContainers.cluster` y `scripts/register-contract.sh`. Los procesos esperan a que termine (`depends_on: service_completed_successfully`) |
+| `watcher` … `topics` | la nuestra | Los seis procesos en vivo, uno por contenedor, con su `.properties` de `config/compose/` |
+| `cli` | la nuestra | Sin arrancar: se usa con `docker compose run` para las órdenes y las comprobaciones |
+
+Las versiones de las imágenes son las mismas que en los tests de integración, y estarán en un solo sitio (§3.9).
+
+### 3.5 La imagen
+
+Un `Dockerfile` en dos etapas: la primera compila con Maven (`maven:3.9-eclipse-temurin-21`) y pasa los unitarios; la
+segunda solo lleva el JRE (`eclipse-temurin:21-jre`) y `avro-watcher.jar`, con `java -jar` como entrada. Así nadie
+necesita Java en su máquina.
+
+Es la misma imagen que usará el operador en la fase 4: un solo artefacto con todos los procesos, que se elige por el
+modo (`run`, `assess-live`…), igual que hoy.
+
+### 3.6 La configuración
+
+Un directorio `config/compose/` con un `.properties` por proceso, como los del lab, y un `client.properties` sin mTLS
+(`bootstrap.servers=kafka:19092`). El cluster se llama `demo` (topics `demo.platform.*.v1`), para no confundirlo con
+`bss` y `cdr` del lab. Los tiempos van en los propios ficheros (`Settings` ya lo permite):
+
+| Ajuste | Valor en Compose | Por qué |
+|---|---|---|
+| `loop.seconds` | 2 | Que los procesos reaccionen en segundos |
+| `rollout.minNoticeBusinessDays` | 0 | Poder pedir un rollout con la fecha D a un minuto |
+| `rollout.monitoringSeconds` | 20 | Que el rollout se complete solo durante la demostración |
+| `rollout.lagThreshold` | 5 | Que un consumidor parado sea una anomalía con pocos mensajes |
+| `notify.outbox` | `/outbox` (volumen → `.demo/outbox/`) | Que los avisos se vean como ficheros en el host |
+
+### 3.7 Las demostraciones
+
+Cuatro, de la lista de `docs/07` §10.2, más una del plazo. Cada una es un script corto en `demos/` que se lee como
+una historia (los pasos que daría una persona) y acaba con sus comprobaciones.
+
+| # | Demostración | Qué hace | Qué comprueba |
+|---|---|---|---|
+| 1 | Excepción sin rollout | Abre la ventana BACKWARD, registra una versión que quita un campo y restaura FORWARD, sin pedir rollout | Evaluación `UNANNOUNCED_BACKWARD_CHANGE` y su aviso en el buzón |
+| 2 | Rollout completo | Un productor y dos consumer groups en marcha. Petición con `auto=true` (participantes del lineage) → ventana → **anuncio**. Un ack `VERIFIED` con un lector que no lee la nueva versión (**rechazado**), luego uno que sí (C-1), y un `DECLARED` → **READY**. El productor escribe con la nueva versión → el wire lo ve (**RELEASED**) → pasa la ventana sin anomalías → **COMPLETED** | La secuencia de eventos del rollout, los dos acks y los avisos (anuncio con los tipos de ack de C-3, rechazo, listo, completado sin "nuevo suelo" de C-4) |
+| 3 | Uso prematuro | Igual que la 2 hasta el anuncio, pero el productor escribe con la nueva versión **antes de READY** | `ROLLOUT_VIOLATION_DETECTED` con los pendientes, y el aviso `VIOLATION` |
+| 4 | Rollback | Tras liberar, un consumidor se para y su lag pasa del umbral → anomalía → el productor revierte | `ROLLOUT_ANOMALY_DETECTED`, `ROLLOUT_ROLLED_BACK` y que el rollout **no** se completa solo |
+| 5 | Plazo vencido | Fecha D a un minuto, nadie confirma | `ROLLOUT_OVERDUE` y su aviso; luego `extend` y `ROLLOUT_DEADLINE_EXTENDED` |
+
+`make demo` las ejecuta todas y termina con un resumen (5 ✅). `make demo-2` ejecuta una.
+
+Los escenarios actuales no se tocan: se reorganizan en la fase 5 (demostraciones y experimentos). Algunos de ellos
+(14-16) pasarán a ser estas demostraciones; el resto son experimentos del lab.
+
+### 3.8 Cómo se comprueban
+
+Un modo nuevo del jar, `await`, que lee los topics del cluster una y otra vez hasta que se cumple una condición o
+pasa el tiempo límite, imprime ✅ o ❌ con lo que ha visto, y sale con 0 o 1:
+
+```bash
+cli await rollout   subject=$S status=COMPLETED                 timeout=90
+cli await rollout   subject=$S event=CONSUMER_ACK_EVALUATED result=REJECTED participant=billing-app
+cli await assessment subject=$S type=UNANNOUNCED_BACKWARD_CHANGE
+cli await notification template=VIOLATION to=equipo-sales
+```
+
+No añade lógica: usa las proyecciones que ya están en `core` (`RolloutProjection` para el estado) y los lectores de
+`runtime` (`TopicReader`). Esperar es necesario porque los procesos son asíncronos: la condición se cumple "en unos
+segundos", no "ahora".
+
+La alternativa sería volcar los topics con `dump` y filtrar con jq, pero eso exige jq en el host, es frágil (depende del
+formato de salida) y no espera.
+
+### 3.9 Qué cambia en el repositorio
+
+| Qué | Dónde |
+|---|---|
+| La pila | `compose.yaml` y `.env` (versiones de las imágenes, puertos) en la raíz |
+| La imagen | `Dockerfile` y `.dockerignore` (fuera `target/`, `.lab/`, `docs/`…) |
+| La configuración | `config/compose/` |
+| El modo `await` | `runtime/…/lab/runtime/await/` y su entrada en `cli` |
+| Las demostraciones | `demos/` (01-05 y una biblioteca común con `reg`, `put`, `rollout`, `produce`…) |
+| Los comandos | `make demo-up`, `demo-down` (borra también los datos), `demo`, `demo-N`, `demo-logs` |
+| La documentación | Esta sección y, en la fase 5, el README de inicio rápido |
+
+`LabContainers` y `compose.yaml` llevarán las mismas versiones de imágenes; para que no se separen, el test leerá las
+versiones de `.env`.
+
+### 3.10 Pensando en el operador
+
+- La **imagen** es la que desplegará el operador (fase 4).
+- **`await`** es, en pequeño, lo que el operador hace al rellenar el `status` de un `SchemaRollout`: leer los eventos y
+  proyectar el estado.
+- Las **órdenes** ya son tipadas (fase 2): en Compose llegan por la línea de comandos y, con el operador, por el
+  `spec`; el coordinador es el mismo.
+
+### 3.11 Decisiones abiertas
+
+1. **¿Los procesos en contenedores o en el host?** Recomiendo contenedores (uno por proceso): solo hace falta Docker,
+   es lo más parecido a producción y la imagen sirve para el operador. En el host haría falta Java 21 y Maven.
+2. **¿Identidades y ACLs en Compose?** Sin mTLS todos los clientes son el mismo usuario, así que el lineage no tiene ACLs
+   por identidad que leer y deduce los participantes solo de los consumer groups (que es lo que usan las demostraciones).
+   Recomiendo dejarlo así y que las ACLs se vean en el lab. La alternativa es SASL/PLAIN con un usuario por proceso y
+   ACLs creadas en `setup`: más fiel, pero más configuración que enseñar al principio.
+3. **¿Un cluster o dos?** Recomiendo uno (`demo`). Lo de varios clusters (misma huella con distintos schema ids) es un
+   experimento del lab.
+4. **¿Reloj real con plazos cortos o reloj simulado?** Recomiendo el real (§3.3). Una demostración completa durará 1-2
+   minutos; con el reloj simulado sería más rápida, pero habría que parar los procesos en vivo.
+5. **¿Dónde corre Docker en tu Mac?** La pila necesita unos 3-4 GB (Kafka, SR y seis JVM pequeñas). El perfil de Colima
+   `testcontainers` tiene 2 CPU y 4 GB. Recomiendo reutilizarlo subiéndolo a 4 CPU y 6 GB (los tests de integración
+   también lo agradecen). La alternativa es un perfil nuevo `demo`. El perfil `default` no se toca en ningún caso.
+
+### 3.12 Cómo se hará
+
+| Paso | Qué | Riesgo |
+|---|---|---|
+| 1 | `Dockerfile` y la imagen; comprobar que `docker run … classify` funciona | Bajo |
+| 2 | `compose.yaml` con Kafka, SR y `setup`; los seis procesos arrancan y no publican nada sin cambios | Medio: orden de arranque y conexiones |
+| 3 | El modo `await`, con tests de integración propios (Testcontainers) | Bajo |
+| 4 | Demostraciones 1 y 5 (las más simples: sin tráfico en los tenant topics) | Bajo |
+| 5 | Demostraciones 2, 3 y 4 (productor, consumer groups y wire) | Medio: los tiempos de lineage y wire |
+| 6 | Repetir `make demo` dos veces seguidas sobre la misma pila (repetible) y una desde cero (`demo-down`) | — |
+| 7 | Documentar la fase | — |
+
+**Fuera de esta fase:** el README de inicio rápido y el CI (fase 5), el lab portable y el operador (fase 4), y mover los
+escenarios actuales.
+
+### 3.13 Qué se hizo
+
+| Pieza | Dónde | Qué es |
+|---|---|---|
+| La imagen | `Dockerfile`, `.dockerignore` | Dos etapas: compila con Maven dentro de Docker (caché de `~/.m2` con BuildKit) y deja solo el JRE, el jar y los contratos. Lleva un atajo `avro` para dar órdenes dentro de un contenedor en marcha. Unos 530 MB; la primera construcción tarda ~2 min |
+| La pila | `compose.yaml`, `.env` | Kafka 4.0.0 (KRaft, plaintext, con el autorizador de los tests), SR 7.9.11 (puerto 18081 del host), `setup` y los seis procesos en vivo. Arranca en ~35 s y ocupa ~1,4 GB |
+| `setup` | `runtime/…/setup/SetupProcess` | Modo nuevo: crea los seis topics de plataforma (3 particiones, retenciones de `infra/`) y registra los contratos en FORWARD_TRANSITIVE. Idempotente. Lo usan también los tests de integración (`LabContainers` ya no tiene su copia), y es lo que hará el operador con un `SchemaGovernance` |
+| `await` | `core/…/check/EventMatcher`, `runtime/…/check/AwaitProcess` | Modo nuevo: espera a que lo publicado cumpla una condición y sale con ✅/0 o ❌/1, explicando lo que vio. `EventMatcher` (puro) compara cualquier evento de las seis familias por `subject`, `type` o un campo a cualquier profundidad; el estado de un rollout se calcula con `RolloutProjection` |
+| La configuración | `config/compose/` | Un solo `demo.properties` para los seis procesos y un `client.properties` sin mTLS |
+| Las demostraciones | `demos/01`-`05`, `lib.sh`, `all.sh` | Las cinco de §3.7. `lib.sh` tiene los pasos de una persona (`compat`, `register`, `backward_change`, `request`, `rollout`, `topic`, `produce`, `consume`) y `check` |
+| Los comandos | `Makefile` | `demo-up`, `demo-down`, `demo`, `demo-N`, `demo-logs`, `demo-status`. `DEMO_DOCKER` elige el Docker. El perfil `testcontainers` de Colima pasa a 4 CPU y 6 GB (`make it-up`) |
+
+**Cambios respecto al diseño**, todos para simplificar:
+
+- **Un solo `.properties`** en vez de uno por proceso: sin mTLS todos los clientes son el mismo usuario, y los ajustes de
+  cada proceso no se pisan (cada uno lee los suyos).
+- **Sin servicio `cli`:** las órdenes y las comprobaciones se dan con `docker compose exec coordinator avro …`, dentro de
+  un proceso que ya está en marcha. Es más rápido que crear un contenedor cada vez (una demostración da unas 15).
+- **El tráfico del wire es Avro de verdad:** `kafka-avro-console-producer` (viene en la imagen del SR) en vez de los
+  bytes simulados de los escenarios 15-16. Hace falta `use.schema.id`: el subject de un tenant topic no sale del nombre
+  del topic (§3.15).
+- **Ventana del resumen de juicios de 20 s** (`notify.assessmentWindowSeconds`), para que la demostración 1 vea el aviso.
+- Los modos están en los paquetes `setup` y `check` (no `await`).
+
+### 3.14 Cómo se prueba
+
+```bash
+make demo-up && make demo     # las cinco demostraciones contra la pila
+make it                       # 172 unitarios + 15 de integración en 5 suites (incluye SetupAwaitIT)
+```
+
+**Resultado (2026-11-21), Colima `testcontainers` con 4 CPU y 6 GB:**
+
+| Prueba | Resultado |
+|---|---|
+| Dos vueltas de `make demo` seguidas sobre la misma pila (repetibles sin limpiar) | 5 ✅ y 5 ✅, en 264 s y 283 s |
+| Desde cero: `make demo-down`, `make demo-up`, `make demo` | Pila lista en 18 s (imagen en caché); 5 ✅ en 259 s, 39 comprobaciones |
+| Una comprobación imposible a propósito | ❌ con lo visto, y la demostración sale con código 1 |
+
+La demostración más larga es la 2 (unos 80 s): espera la ventana de monitorización de 20 s y el ciclo del lineage.
+
+### 3.15 Qué se encontró
+
+- **El subject de un tenant topic no se deduce del topic.** Con la nomenclatura del caso, el topic es
+  `<cluster>.<dominio>.<subject>.<vN>.<tenant>` y el subject `<cluster>.<dominio>.<subject>.<vN>-value`, sin el tenant.
+  El serializador de Confluent, por defecto (`TopicNameStrategy`), busca `<topic>-value` y falla. Un productor real
+  necesita una estrategia de nombres propia o usar el id directamente (`use.schema.id`). Es un detalle que habrá que
+  contar a los equipos productores en un despliegue real.
+- **Una comprobación débil:** "dos `CONSUMER_GROUP_ATTACHED`" se cumplía con el mismo group visto dos veces (por
+  asignación y por offsets). Se cambió por una comprobación por group: si se pide el rollout con `auto=true` antes de
+  que el lineage vea a los dos, el rollout sale con un participante menos.
+- **Una demostración lanzada justo tras arrancar la pila fallaba** (solo desde cero): el Watcher aún estaba en su
+  arranque en frío y la v1 registrada en ese momento entró en la foto inicial (`STATE_OBSERVED`) en vez de como
+  `VERSION_REGISTERED`. El Watcher hacía lo correcto (un arranque en frío no inventa historia); lo que faltaba era
+  esperar. `demos/wait-ready.sh` espera a que los seis procesos digan que están en vivo, y lo usan `make demo-up` y
+  cada demostración. Las dos vueltas sobre la pila ya arrancada no lo vieron: por eso hay que probar también desde cero.
+- **`grep -q` con `pipefail`**: la primera versión de `wait-ready.sh` nunca veía los procesos listos. `grep -q` corta la
+  tubería al encontrar la línea, `docker compose logs` recibe SIGPIPE y la tubería se da por fallida. Se usa `grep`
+  sin `-q` hacia `/dev/null`.
+- **Mis scripts de refactorización** (`fix.py`, `unused.py`) fallaron con código nuevo (un `public` puesto dentro de un
+  método y unos imports quitados por confundir caracteres con cadenas). Se vio al compilar y se corrigió a mano; no
+  afecta al repositorio.
+
+### 3.16 Qué queda
+
+- El README de inicio rápido completo y el CI que ejecute `make it` y `make demo` (fase 5).
+- Las ACLs por identidad, varios clusters y los experimentos siguen solo en el lab (fase 4).
+- Los 18 escenarios no se han tocado: en la fase 5 se separan en demostraciones (estas cinco los sustituyen en buena
+  parte: 11, 13, 14, 15 y 16) y experimentos.
+
+## Fase 4: lab de Strimzi portable y operador (✅ 2026-11-21)
+
+> Diseño propuesto y aprobado el 2026-11-21 (se aceptaron las seis recomendaciones de §4.12). La 4a está en
+> §4.13-4.16 y la 4b en §4.17-4.20. §4.1-4.12 es el diseño tal como se propuso.
+
+### 4.1 Objetivo
+
+Dos cosas que van juntas:
+
+1. **Un lab de Strimzi que funcione en cualquier máquina** (Linux, Mac, Windows con WSL, un CI), no solo en un Mac con
+   Colima. Es donde vive lo que Compose no tiene: mTLS, `KafkaUser` con ACLs por identidad, el Topic Operator, varios
+   clusters.
+2. **Que el proyecto sea de verdad un operador de Kubernetes** (`docs/07` §10.4): las personas declaran lo que quieren
+   en recursos (`SchemaRollout`, `SchemaRolloutAck`…) y el operador lo hace pasar. Hoy son procesos lanzados a mano y
+   órdenes por línea de comandos.
+
+Son dos trabajos de tamaño distinto, así que se proponen como **dos subfases con su propio cierre**: 4a (el lab
+portable, con la plataforma desplegada *dentro* del cluster) y 4b (el operador). La 4a deja escrito a mano lo que la
+4b hará generar al operador.
+
+### 4.2 Lo que hay hoy
+
+1. **El lab solo arranca en un Mac:** `make lab-up` usa Colima con `--vm-type vz --vz-rosetta` y k3s.
+2. **Los procesos corren en el Mac, fuera de Kubernetes.** Por eso Kafka tiene un listener externo `nodeport` que
+   anuncia `127.0.0.1` (D-34), y eso solo funciona porque Lima reenvía los NodePorts al Mac. Cada proceso necesita sus
+   certificados extraídos a `.lab/certs/` (`scripts/extract-certs.sh`). **Casi todo lo que ata el lab al Mac viene de
+   aquí.**
+3. **El contexto de kubectl está fijado a `colima-strimzi-lab`** en el `Makefile`, en `extract-certs.sh` y en los siete
+   escenarios que entran al pod toolbox.
+4. **Seguridad del kubeconfig (D-14, D-16):** todo usa un kubeconfig aislado (`.lab/kubeconfig`), porque el kubeconfig
+   global de la máquina apunta a clusters reales. Hay que mantenerlo con cualquier herramienta nueva.
+5. **Lo que ya sirve tal cual:** los manifiestos de `infra/` (Kafka, SR, `KafkaUser` con ACLs mínimas por proceso,
+   `KafkaTopic`) son Kubernetes estándar; la imagen de la fase 3 tiene los seis procesos; el modo `setup` sabe registrar
+   los contratos; las órdenes son tipadas (`RolloutOrder`, fase 2) y la entrada para el operador ya existe
+   (`CoordinatorProcess.order(cfg, RolloutOrder, now)`).
+6. **El lab actual tiene datos viejos:** `KafkaTopic` con los nombres de tenant de antes del marco hipotético y un topic
+   de prueba (`docs/08` §2.13).
+
+### 4.3 Principios
+
+- **La plataforma corre dentro del cluster.** Cada proceso es un `Deployment` con su `KafkaUser` (su identidad y sus
+  ACLs, como hoy) y habla con Kafka por el listener interno mTLS. Desde fuera solo hacen falta `kubectl` y, para las
+  demostraciones, el SR. El listener externo queda para kcat y los experimentos.
+- **Una sola herramienta en la máquina:** Docker, `kubectl` y `kind`. Nada más que dependa del sistema operativo.
+- **El kubeconfig del lab siempre aislado** (D-14): ninguna orden toca el kubeconfig global ni cambia su contexto.
+- **El operador traduce, no decide.** La lógica sigue en `core` (`RolloutEngine`); el operador convierte el `spec` de un
+  recurso en una `RolloutOrder`, y los eventos de Kafka en el `status`. Kafka sigue siendo la fuente de verdad.
+- **La decisión de qué orden dar es pura y se prueba sin cluster** (como los motores): dado el `spec` y el estado
+  proyectado, qué órdenes faltan.
+- **Nivel, no flanco:** el operador compara lo que se pide con lo que ya hay, no reacciona a "qué ha cambiado". Así,
+  reconciliar diez veces da lo mismo que una (idempotencia, como todo el sistema).
+- **Las mismas cinco historias de la fase 3**, contadas con recursos de Kubernetes en vez de con la línea de comandos.
+
+### 4.4 El lab portable (4a)
+
+**kind** (Kubernetes en Docker) como proveedor por defecto: funciona igual en Linux, Mac y Windows, es lo que usan
+los CI (hay una acción de GitHub para él) y Strimzi lo usa en su propia guía. Colima con k3s se mantiene como opción
+(`LAB=colima`), porque el lab actual vive ahí.
+
+| Qué | Cómo |
+|---|---|
+| Crear el cluster | `kind create cluster --name schema-lab --config infra/kind.yaml --kubeconfig .lab/kubeconfig`. Con `--kubeconfig`, kind **no** toca el kubeconfig global ni cambia su contexto |
+| Puertos | `infra/kind.yaml` mapea al host los NodePorts que ya usamos (32100, 32101, 32181…), así que el listener externo y el SR siguen en `127.0.0.1` sin tocar los manifiestos |
+| Contexto | Una variable (`KCTX`) en el `Makefile`, `extract-certs.sh` y los escenarios, según `LAB` |
+| Imágenes propias | `kind load docker-image avro-notifications:dev`: sin registro de imágenes |
+| Tamaño | Un nodo; un cluster de Kafka (`bss`) por defecto y `cdr` opcional (`make cluster-all C=cdr`). Unos 4-5 GB con la plataforma dentro |
+| Datos viejos | El lab nuevo nace limpio, con los tenants de `infra/` (nimbus, koala, zafiro) |
+
+**La plataforma dentro del cluster** (`infra/platform/<cluster>/`, Kustomize). Es lo que el operador generará en la 4b,
+escrito antes a mano para entenderlo:
+
+| Recurso | Qué |
+|---|---|
+| 6 `Deployment` | Uno por proceso, réplica única y estrategia `Recreate` (cada proceso es el único escritor de su familia). La imagen de la fase 3 |
+| Sus `KafkaUser` | Los que ya hay en `users.yaml`. Strimzi deja el certificado de cada uno en un `Secret`, que se monta en su `Deployment` |
+| 1 `ConfigMap` | Los `.properties` de los seis procesos (bootstrap interno `bss-kafka-bootstrap:9093`, mTLS con los ficheros montados) |
+| 1 `Job` | `setup` solo para los contratos; los topics siguen siendo `KafkaTopic` (es Strimzi quien los crea) |
+
+`ProcessConfig` necesita poder leer la conexión de las rutas montadas (el `client.properties` se genera en el
+contenedor desde el `Secret`, o se escribe en el `ConfigMap` con rutas a los ficheros montados: lo segundo no necesita
+código).
+
+### 4.5 El operador (4b): los recursos
+
+Como en `docs/07` §10.4, con tres ajustes: grupo y versión provisionales, y la aprobación fuera de esta fase.
+
+| Recurso | Ámbito | Lo crea | `spec` (lo que se pide) | `status` (proyección de los eventos) |
+|---|---|---|---|---|
+| `SchemaGovernance` | Namespace del `Kafka` | Plataforma | `kafkaRef` (el `Kafka` de Strimzi), URL del SR, nombre lógico del cluster, la política (los ajustes de `Settings`), la imagen | Componentes listos, contratos registrados (subject → id), condiciones `Ready` |
+| `SchemaRollout` | Namespace del productor | Equipo productor | `governanceRef`, subject, fecha D, dueño, motivo, participantes o `auto`, contactos. Y lo que se cambie después: nueva fecha (amplía), `released`, `rollback`, `cancel` (con motivo) | `rolloutId`, fase (`AWAITING_CONSUMERS`…), versión anunciada, participantes y su estado, violación, anomalías, el último rechazo |
+| `SchemaRolloutAck` | Namespace del consumidor | Equipo consumidor | `rolloutRef`, participante, tipo (`VERIFIED`, `DECLARED`, `NOT_AFFECTED`), el lector (en línea o en un `ConfigMap`), justificación | `ACCEPTED` o `REJECTED`, con los motivos y contra qué versiones se comprobó (C-1) |
+| `SchemaRolloutWaiver` | Namespace de gobierno | Gobierno | `rolloutRef`, participante, justificación | Aplicada o no |
+
+Así el **RBAC de Kubernetes** decide quién puede pedir, confirmar o dispensar: un equipo consumidor puede crear
+`SchemaRolloutAck` en su namespace y nada más (respuesta a `docs/07` §10.5, pregunta 3).
+
+```yaml
+apiVersion: governance.example.com/v1alpha1      # grupo provisional hasta el nombre definitivo (fase 5)
+kind: SchemaRollout
+metadata: { name: quitar-legacy-note, namespace: equipo-sales }
+spec:
+  governanceRef: { name: bss, namespace: bss }
+  subject: bss.sales.quote.v1-value
+  releaseDate: "2026-12-15T09:00:00Z"
+  owner: equipo-sales
+  reason: quitar legacyNote
+  participants: { auto: true }
+status:
+  rolloutId: 4743a73c-…
+  phase: AWAITING_CONSUMERS
+  announcedVersion: 2
+  participants: { billing-app: PENDING, crm-sync: ACCEPTED }
+  conditions: [{ type: Accepted, status: "True" }]
+```
+
+### 4.6 El operador (4b): cómo reconcilia
+
+```
+ kubectl apply ─► SchemaRollout (spec) ─► reconciliador ─► RolloutReconciliation (pura): spec + estado → órdenes que faltan
+                       ▲                        │                        │
+                       │ status                 │ CoordinatorProcess.order(cfg, RolloutOrder, now)
+                       │                        ▼
+                  proyección ◄── RolloutProjection ◄── <cluster>.platform.rolloutevents.v1 (Kafka, la fuente de verdad)
+                                                  ▲
+                                 fuente de eventos de Kafka: un evento nuevo de un rollout despierta su recurso
+```
+
+- **Qué orden dar** lo decide una función pura (`RolloutReconciliation`, en `core`). Si no existe el rollout, `Request`.
+  Si la fecha del `spec` es posterior a la del estado, `Extend`. Si el `spec` pide `cancel` y no está cancelado,
+  `Cancel`. Si ya está como se pide, ninguna. Se prueba con tests unitarios, sin cluster.
+- **El `rolloutId` sale del recurso:** `rolloutId(cluster, subject, creationTimestamp)`. Reconciliar otra vez da el
+  mismo id, y los eventos ya publicados se saltan (`EventPublisher`).
+- **Una orden rechazada** (por ejemplo, liberar antes de `READY`) no cambia nada en Kafka: queda en `status` como
+  condición `Accepted=False` con el motivo, y se intenta otra vez cuando cambie el `spec`.
+- **El `status` es una proyección:** el operador lee los eventos de rollout de Kafka y rellena el `status` con
+  `RolloutProjection`, igual que `await`. Una fuente de eventos propia (un consumidor de `rolloutevents`) despierta al
+  recurso afectado cuando llega un evento suyo: así el `status` cambia en segundos cuando el coordinador anuncia o el
+  wire libera, sin que nadie toque el recurso.
+- **Borrar un `SchemaRollout` activo no lo cancela en silencio** (`docs/07` §10.4). Un *finalizer* lo convierte en una
+  cancelación explícita: un evento `ROLLOUT_CANCELLED` ("recurso borrado por …") que se notifica a los participantes.
+  Si ya se liberó (no se puede cancelar), el recurso queda en borrado hasta que se complete o se revierta, y el
+  `status` lo explica.
+
+**Un cambio necesario en `core`: órdenes idempotentes.** Hoy el discriminador de algunos eventos lleva la hora de la
+orden (un ack es `participante/milisegundos`). Desde la línea de comandos da igual, pero el operador puede reconciliar
+el mismo recurso varias veces y publicaría el mismo ack dos veces. La solución es que cada orden pueda llevar una
+**clave de idempotencia** (en el operador, `uid` y `generation` del recurso): el mismo recurso en la misma versión da
+el mismo `eventId`, y `EventPublisher` lo salta. Sin clave (línea de comandos), se mantiene como hoy.
+
+### 4.7 El operador (4b): la tecnología
+
+- **Java Operator SDK** (sobre el cliente Fabric8), Java puro, sin Quarkus: encaja con el código y con el jar actual.
+- **Los CRD se generan** desde clases Java (el generador de CRD de Fabric8, en el build), no se escriben a mano.
+- **Un módulo Maven nuevo, `operator`**, que depende de `runtime`. El operador es un modo más del mismo jar y de la misma
+  imagen (`avro operator`): un solo artefacto, como hasta ahora.
+- **Su propia identidad** (`KafkaUser avro-operator`): lee los topics de plataforma y escribe solo en `rolloutevents`
+  (las órdenes), igual que hoy la línea de comandos con la identidad del coordinador.
+- **Tests:** la parte pura con tests unitarios; los reconciliadores con el servidor de API simulado de Fabric8 (en
+  memoria, sin cluster); y de extremo a extremo, las demostraciones en kind.
+
+### 4.8 Las demostraciones en Kubernetes
+
+Las cinco de la fase 3, en `demos/k8s/`, con la misma `lib.sh` adaptada. Las órdenes son `kubectl apply` de recursos y
+las comprobaciones miran el `status` (`kubectl wait --for=jsonpath='{.status.phase}'=COMPLETED`) además de `await`.
+Así se comprueba a la vez el operador y que su `status` dice lo mismo que los eventos.
+
+### 4.9 Pensando en lo que viene
+
+- **Helm** para instalar el operador (CRD, RBAC, `Deployment`) en la fase 5, con el nombre definitivo.
+- **Un *admission webhook*** que rechace las órdenes inválidas antes de guardarse (en vez de en el `status`). Necesita
+  certificados (cert-manager), así que queda fuera.
+- **La aprobación** (`rollout.requiresApproval`) como recurso propio (`SchemaRolloutApproval`) cuando haga falta.
+
+### 4.10 Qué no entra
+
+- La guarda de borrado de topics (`docs/07` §10.5, pregunta 4): es otro operador.
+- Varios clusters de Kubernetes (cada uno tendría su operador).
+- Sustituir la línea de comandos: se mantiene como herramienta de desarrollo y para Compose (pregunta 2).
+- Cambiar el contrato de eventos: el operador publica las mismas órdenes que la línea de comandos.
+
+### 4.11 Cómo se hará
+
+| Paso | Qué | Riesgo |
+|---|---|---|
+| **4a.1** | kind con kubeconfig aislado, `infra/kind.yaml`, `LAB=kind\|colima`, el contexto como variable | Bajo |
+| 4a.2 | Strimzi, `bss` y su SR en kind con los manifiestos actuales; `kcat` por el listener externo | Medio: puertos y certificados |
+| 4a.3 | La plataforma dentro del cluster (6 `Deployment`, `ConfigMap`, `Job` de contratos) | Medio: montar certificados y conexión interna |
+| 4a.4 | Las demostraciones de la fase 3 contra el lab (los procesos ya no se lanzan a mano) y documentar 4a | — |
+| **4b.1** | Módulo `operator`, los cuatro CRD generados, el operador desplegado | Medio: tecnología nueva |
+| 4b.2 | Claves de idempotencia en las órdenes (`core`) y `RolloutReconciliation` pura, con tests | Bajo |
+| 4b.3 | `SchemaGovernance`: genera lo de 4a.3 | Medio |
+| 4b.4 | `SchemaRollout` con su fuente de eventos de Kafka, `status` y finalizer | Medio |
+| 4b.5 | `SchemaRolloutAck` y `SchemaRolloutWaiver` | Bajo |
+| 4b.6 | Las demostraciones en `demos/k8s/` y documentar 4b | — |
+
+### 4.12 Decisiones abiertas
+
+1. **¿Partir la fase en 4a y 4b?** Recomiendo sí: cada una se cierra y documenta por separado, y la 4a ya da un lab
+   portable aunque el operador tarde.
+2. **¿kind como proveedor por defecto?** Recomiendo kind (portátil y de CI), con Colima como alternativa. k3d es
+   parecido, pero kind es el más extendido.
+3. **¿Dónde corre kind en tu Mac?** Necesita Docker con unos 6-8 GB. Recomiendo el mismo perfil de Colima
+   `testcontainers`, subido a 8 GB: los tests de integración, Compose y kind no corren a la vez. El perfil `default` no
+   se toca.
+4. **¿Qué hacer con el lab actual (perfil `strimzi-lab`, con 10 días de datos)?** Recomiendo dejarlo como está hasta
+   que la 4a funcione y entonces decidir si se borra. No hace falta para nada de esta fase.
+5. **El grupo de los CRD.** Va unido al nombre del proyecto (fase 5). Recomiendo uno provisional,
+   `governance.example.com/v1alpha1` (`example.com` está reservado para ejemplos), y renombrarlo en la fase 5 junto
+   con el paquete `lab`.
+6. **¿Dónde viven los `SchemaRolloutAck`?** Recomiendo en el namespace de cada equipo consumidor, con referencia al
+   rollout (RBAC por equipo). Límite conocido: sin catálogo, el operador no puede comprobar que el namespace que confirma
+   es de verdad el del group participante; queda documentado.
+
+### 4.13 Fase 4a: qué se hizo
+
+| Paso | Resultado |
+|---|---|
+| 4a.1 | **kind** v0.33 (Kubernetes v1.37) sobre el Docker del perfil `testcontainers`, subido a 8 GB. `infra/kind.yaml`: un nodo y los NodePorts de siempre (32100, 32101, 32181 y los de `cdr`) en `127.0.0.1`. El `Makefile` elige con `LAB=kind\|colima` (kind por defecto) los objetivos `lab-up`, `kubeconfig`, `lab-stop` y `lab-delete`, y el contexto (`KCTX`). Los 9 scripts y escenarios que fijaban `colima-strimzi-lab` toman ahora el contexto del kubeconfig aislado |
+| 4a.2 | Strimzi 0.47 y el cluster `bss` en kind **con los manifiestos de `infra/` sin cambiar ni una línea**: el listener externo (kcat con mTLS desde la máquina) y el SR en `localhost:32181` funcionan igual que en Colima. `make operator` tarda ~50 s y `make cluster-all C=bss` ~2 min. El lab nace limpio, con los tenants hipotéticos |
+| 4a.3 | **La plataforma dentro del cluster** (`infra/platform/bss/`, Kustomize): un `ConfigMap` con la configuración de los seis procesos y seis `Deployment` (réplica única, `Recreate`), cada uno con el `Secret` de **su** `KafkaUser` y el listener interno mTLS. `make platform-image` carga la imagen en kind (sin registro) y `make platform` despliega. El lab completo ocupa ~3,5 GB |
+| 4a.4 | **Las cinco demostraciones de la fase 3 contra el lab**, sin cambiar las historias: `DEMO_TARGET=lab` en `lib.sh` y `wait-ready.sh` (`make lab-demo`, `make lab-demo-N`). Las órdenes van al coordinador del cluster, el tráfico por el toolbox y un `demo-client`, y las comprobaciones por un `checker` (§4.15) |
+
+**Cambios respecto al diseño:**
+
+- **Sin contraseñas ni código para la conexión:** el `client.properties` del `ConfigMap` usa el `DirectoryConfigProvider`
+  de los clientes de Kafka (`ssl.keystore.password=${dir:/certs/user:user.password}`), que lee las contraseñas de los
+  `Secret` montados. `ProcessConfig` no cambia.
+- **Un solo `.properties` para los seis** (como en Compose): la identidad no está en la configuración, está en el
+  `Secret` que monta cada `Deployment`.
+- **Sin `Job` de contratos:** los sigue registrando `make contract-register` (dentro de `cluster-all`). En la 4b lo hará
+  el operador.
+- **Dos piezas nuevas para las demostraciones:** `demo-client` (la imagen del SR con `kafka-avro-console-producer`,
+  identidad `lab-admin`) y `checker` (la imagen de la plataforma en espera, con la identidad `avro-checker`).
+
+### 4.14 Cómo se prueba
+
+```bash
+make it-up lab-up operator && make cluster-all C=bss && make platform-image platform C=bss
+make lab-demo                 # las cinco contra el lab
+make demo-up && make demo     # las cinco contra Docker Compose (misma lib.sh)
+```
+
+**Resultado (2026-11-21):**
+
+| Prueba | Resultado |
+|---|---|
+| El lab desde cero en kind (cluster, Strimzi, `bss`, plataforma) | ~5 min, sin cambiar los manifiestos de `infra/` |
+| El kubeconfig global de la máquina | Intacto: misma huella antes y después, y el mismo contexto activo |
+| `make lab-demo` | 5 ✅ en 325 s, 39 comprobaciones, con mTLS y una identidad por proceso |
+| `make demo` (Compose) tras los cambios de `lib.sh` | 5 ✅ en 268 s, con el lab de kind en marcha a la vez (caben los dos en 8 GB) |
+
+### 4.15 Qué se encontró
+
+- **Las ACLs funcionan, y obligan a separar papeles.** La primera vez, la demostración 1 falló en el lab: `await`
+  corría dentro del coordinador, con su identidad, y el coordinador no tiene permiso para leer las notificaciones
+  (`TopicAuthorizationException`). En Compose no se ve porque todos son el mismo usuario. Ahora las **órdenes** van por
+  el coordinador (puede escribir eventos de rollout) y las **comprobaciones** por el `checker`, con una identidad de
+  solo lectura sobre los topics de plataforma. Es el mismo reparto que tendrá el operador.
+- **`kind export kubeconfig` fusiona, no sustituye.** Con un `.lab/kubeconfig` previo (el de Colima), el fichero acabó
+  con dos contextos. Se usa `kind get kubeconfig`, que lo sobrescribe con solo el del lab. El de Colima quedó copiado en
+  `.lab/kubeconfig.colima` (y `make kubeconfig LAB=colima` lo regenera).
+- **`check` abortaba la demostración** cuando `await` no imprimía nada (el `grep` sin coincidencias, con `pipefail` y
+  `set -e`). Ahora lo cuenta como ❌ y muestra la excepción.
+- **Un control de seguridad del entorno de trabajo** bloqueó un cambio del `Makefile` hecho por la shell porque el texto
+  contenía `kind delete cluster` (no era un borrado, era el contenido del objetivo `lab-delete`). Se hizo con el editor.
+
+### 4.16 Qué queda
+
+- ~~La 4b, el operador~~: hecha (§4.17).
+- `cdr` en kind no se ha probado (`make cluster-all C=cdr`); los manifiestos y los puertos están.
+- Los escenarios 04-18 que usan el toolbox ya toman el contexto del lab activo, pero no se han vuelto a ejecutar en kind.
+- El lab anterior (perfil `strimzi-lab` de Colima, con sus datos) sigue parado y sin tocar: decidir si se borra.
+
+### 4.17 Fase 4b: qué se hizo
+
+| Paso | Resultado |
+|---|---|
+| 4b.1 | **Módulo `operator`** (Java Operator SDK 5.6.4 sobre Fabric8 7.9.0, Java puro). Los cuatro recursos son clases Java (`lab.operator.crd`) y **los CRD se generan en el build** (`crd-generator-maven-plugin`): salen del propio jar con `avro crds`. El operador es un modo más del mismo jar y de la misma imagen (`avro operator`). `infra/operator/operator.yaml`: namespace `schema-operator`, `ServiceAccount`, `ClusterRole` (solo lo que usa) y `Deployment`. `make schema-operator` lo instala todo |
+| 4b.2 | **Claves de idempotencia en `core`.** `RolloutOrders.handle(orden, writers, now, clave)`: la clave sustituye a los milisegundos en el `rolloutId` (petición) y en el discriminador de ack, dispensa y ampliación. Sin clave, como siempre (línea de comandos). `RolloutState` guarda los acks evaluados por `eventId`, para saber si un ack ya consta. **`RolloutReconciliation`**, pura: con lo que pide el recurso y el estado reconstruido de Kafka devuelve como mucho una orden (`Order`), o `Wait`/`Done`/`Recorded`. 11 tests |
+| 4b.3 | **`SchemaGovernance`** → lo que en la 4a era Kustomize: el `ConfigMap`, los seis `Deployment` (con un hash de la configuración en el pod: si cambia, se reinician), el `KafkaUser avro-operator` (su propia identidad), los `KafkaTopic` de plataforma que falten (sin propietario: borrar el gobierno no borra los hechos) y los contratos (`SetupProcess.registerContracts`). Todo idempotente, cada minuto. `status`: fase, procesos listos (`6/6`), contratos (subject → id), condición `Ready` |
+| 4b.4 | **`SchemaRollout`**: el `rolloutId` sale del `creationTimestamp`; la orden la da el coordinador (`CoordinatorProcess.order` con clave), de una en una por cluster; el `status` es la proyección (`RolloutProjection`); una orden rechazada queda en `status.lastRejection` y en `Accepted=False`. **Finalizer**: borrar un rollout activo lo cancela de forma explícita (`ROLLOUT_CANCELLED`, notificado); si ya se liberó, espera |
+| 4b.5 | **`SchemaRolloutAck`** (en el namespace del consumidor; lector en línea o en un `ConfigMap`; clave uid/generación: corregir el recurso evalúa otra vez) y **`SchemaRolloutWaiver`** (en el de gobierno) |
+| 4b.6 | **Seis demostraciones en `demos/k8s/`**: las cinco de la fase 3 con las órdenes como recursos (`kubectl apply` y `kubectl patch`) y una sexta con lo que solo tiene el operador (dispensa, `released: true` en el `spec`, borrar un rollout). Cada paso se comprueba dos veces: el `status` (`kubectl wait --for=jsonpath`) y los eventos de Kafka (`await`) |
+
+**Cambios respecto al diseño:**
+
+- **Sin fuente de eventos de Kafka propia.** El `status` se mantiene al día reconciliando cada 3 s los rollouts abiertos
+  (y cada 3 s los acks y dispensas que esperan), con una foto del estado que dura 2 s por cluster. Es más simple y el
+  `status` cambia igual en segundos; el coste es releer `rolloutevents` como mucho cada 2 s. Con muchos rollouts haría
+  falta la fuente de eventos y una proyección viva (§4.20).
+- **Los certificados se leen por la API** de los `Secret` de Strimzi (no se montan): un solo operador sirve a varios
+  `SchemaGovernance` (varios clusters de Kafka).
+- **Los seis `KafkaUser` de los procesos siguen en `infra/clusters/<cluster>/users.yaml`**: el `SchemaGovernance` crea
+  solo el del operador. Moverlos al gobierno es duplicar las ACL; queda para la fase 5.
+- **Los reconciliadores se prueban con tests unitarios de sus piezas puras** (`GovernanceManifests`, la lectura del
+  `spec`, `RolloutReconciliation`) y de extremo a extremo con las demostraciones en kind, no con el servidor de API
+  simulado de Fabric8: el server-side apply y los finalizers son justo lo que el simulado reproduce peor.
+- **Jackson 2.21 para todo el proyecto** (el de Fabric8; Avro trae 2.14): se fija con su BOM en el `pom` padre.
+
+### 4.18 Cómo se prueba
+
+```bash
+make it                                       # 189 unitarios (17 nuevos) y 15 de integración
+make it-up lab-up schema-operator governance C=bss
+make lab-demo-k8s                             # las seis con el operador
+kubectl get sgov,srol,sack,swaiv -A           # (KUBECONFIG=.lab/kubeconfig) los recursos y su fase
+```
+
+**Resultado (2026-11-21):**
+
+| Prueba | Resultado |
+|---|---|
+| `make it` | 189 unitarios y 15 de integración en verde (con Jackson 2.21) |
+| `make schema-operator` | Los cuatro CRD aplicados desde el jar; el operador en vivo con sus cuatro controladores |
+| `make governance C=bss` | `Ready 6/6` en ~6 s tras quitar la plataforma de la 4a; los seis procesos en vivo, sin errores de ACL; contratos con los mismos ids (1-6): el registro es idempotente |
+| `make lab-demo-k8s` | 6 ✅ en 395 s, 60 comprobaciones (cada paso, en el `status` y en Kafka) |
+| `make lab-demo-1` (fase 4a) sobre la plataforma generada | ✅: el operador genera lo mismo que se escribió a mano |
+| El operador tras las dos rondas | 236 MB, sin errores en el log, 0 reinicios |
+
+### 4.19 Qué se encontró
+
+- **Las órdenes del operador necesitaban idempotencia de verdad**, como se previó: sin la clave, un ack reconciliado
+  dos veces serían dos acks. Y además hace falta saber que **ya consta**: si el operador cae entre publicar y escribir
+  el `status`, al volver el rollout puede estar ya en READY y el mismo ack se rechazaría ("solo se aceptan acks con el
+  rollout anunciado"). Por eso `RolloutReconciliation` busca la evaluación por su `eventId` antes de dar la orden.
+- **Una orden rechazada no siempre lo es para siempre:** una petición con `auto: true` se rechaza si el lineage aún no
+  ha visto a ningún consumidor, y deja de rechazarse cuando los ve. Por eso se reintenta cada 15 s (no publica nada si
+  vuelve a fallar).
+- **"Liberar" pedido antes de READY no es un rechazo, es una espera:** `released: true` en el `spec` se queda pendiente
+  hasta que el rollout esté listo; el `status.message` lo explica.
+- **Un `patch` que no cambia nada no es una versión nueva.** La primera ronda completa falló en la demostración 2:
+  los acks tenían nombre fijo y ya existían de la ronda anterior, y la "corrección" ponía en el `spec` el mismo valor
+  que ya tenía. Kubernetes no sube la generación, la clave (uid y generación) es la misma y el operador, con razón,
+  no evalúa otra vez. Los nombres llevan ahora el sufijo de la ejecución. Para un equipo: corregir un ack es cambiar
+  su `spec` de verdad (o crear otro).
+- **El `status` va unos segundos por detrás de Kafka** (reconciliación cada 3 s y foto de 2 s): las comprobaciones del
+  `status` esperan (`kubectl wait`), no miran una vez.
+- **`by` en Kubernetes:** el operador no sabe qué persona creó el recurso (la API no lo guarda en el objeto). Las
+  órdenes llevan `k8s:<namespace>/<nombre>`; la persona está en el registro de auditoría de Kubernetes, si lo hay.
+- **El jar ocupa ahora ~51 MB** con el SDK y Fabric8. Sigue siendo una sola imagen para todo.
+
+### 4.20 Qué queda
+
+- **Una fuente de eventos de Kafka** (un consumidor de `rolloutevents` que despierte al recurso afectado) y una
+  proyección viva, si hay muchos rollouts.
+- **Un lector en un `ConfigMap` que cambia no se vuelve a evaluar solo:** hay que cambiar el ack (nueva generación).
+  Se podría vigilar el `ConfigMap` como recurso secundario.
+- **Límite conocido (§4.12, 6):** el operador no comprueba que el namespace de un ack sea el del consumer group.
+- **Helm, *admission webhook* y aprobación como recurso** (§4.9), y el nombre definitivo del grupo: fase 5.
+- `cdr` en kind, y los escenarios 04-18 en kind, siguen sin probar (§4.16).
+
+## Fase 5: puerta de entrada para GitHub (🔍 diseño en revisión)
+
+> Diseño propuesto el 2026-11-21. Las decisiones abiertas están en §5.9. No hay código hasta que se revisen. Esta
+> fase **prepara** el repositorio para publicarlo; publicarlo (crear el repositorio en GitHub y subirlo) es un paso
+> aparte, que solo das tú.
+
+### 5.1 Objetivo
+
+Que alguien que llega al repositorio sin contexto:
+
+1. **En 5 minutos** entienda qué problema resuelve (excepciones BACKWARD coordinadas bajo una política FORWARD) y cómo
+   (eventos en Kafka como fuente de verdad, un operador como interfaz).
+2. **En 15 minutos** lo vea funcionar con solo Docker (`make demo`).
+3. **En una hora** lo tenga con Strimzi y el operador en kind (`make lab-demo-k8s`).
+4. Pueda **profundizar** después: diseño, contratos, decisiones y el diario del laboratorio.
+
+Y que no salga nada que no deba salir: ni datos personales ni nada que apunte a una empresa real.
+
+### 5.2 Punto de partida
+
+| Qué | Hoy |
+|---|---|
+| Documentos | 8, ~4.900 líneas, en orden cronológico (análisis → diseño → laboratorio → síntesis → fases) y en castellano |
+| Formas de ejecutarlo | Compose; lab con kind o con Colima; plataforma escrita a mano (4a) o generada por el operador (4b); procesos lanzados desde la máquina contra el listener externo |
+| Escenarios | 18 en `scenarios/`, ligados a las fases del laboratorio de `docs/05` (no a las del producto) |
+| `Makefile` | 337 líneas, 67 objetivos en un solo fichero |
+| Nombres técnicos | Paquete `lab`, `groupId lab.avronotifications`, `avro-watcher.jar`, imagen `avro-notifications:dev`, orden `avro`, grupo de CRD `governance.example.com` |
+| Clusters del ejemplo | `bss` y `cdr` (tenants ya neutros: nimbus, koala, zafiro) |
+| Repositorio | **No es un repositorio git**; sin licencia ni CI |
+| Portabilidad | El `Makefile` toma por defecto el socket de Colima (`IT_DOCKER`, `DEMO_DOCKER`, `LAB_DOCKER`): en Linux o en un CI no funciona sin tocarlo |
+| Privacidad | Búsqueda de nombres de empresa, rutas y nombres personales: limpia. Pero el correo global de git es el del trabajo |
+
+### 5.3 Las rutas: cuatro, y cada una con su sitio
+
+La fase 4 dejó varias formas de hacer lo mismo. Para quien llega, propongo **cuatro rutas**, cada una con un objetivo de
+`make` y un documento corto:
+
+| Ruta | Para qué | Necesita | Entrada |
+|---|---|---|---|
+| **1. Probarlo** | Ver la idea funcionando | Docker | `make demo` (Compose, 5 demostraciones) |
+| **2. En Kubernetes** | El operador de verdad, con mTLS y ACLs | Docker, kind, kubectl, helm | `make lab-up operator cluster-all C=… schema-operator governance` y `make lab-demo-k8s` |
+| **3. Desarrollar** | Cambiar el código con red de seguridad | Java 21, Maven, Docker | `make build`, `make it` |
+| **4. Experimentos** | Lo que se descubrió por el camino (compactación, soft-deletes, rolling restarts…) | La ruta 2 | `experiments/` y su documento |
+
+Lo que **no** encaja en ninguna se retira o se mueve (decisión 4):
+
+- **La plataforma escrita a mano** (`infra/platform/`, `make platform`): la genera el operador, y
+  `GovernanceManifestsTest` comprueba que es la misma. Se retira; `infra/demo/` se queda.
+- **`LAB=colima`**: kind ya funciona en un Mac. Se retira con `.lab/kubeconfig.colima`.
+- **Los procesos lanzados desde la máquina** (`make watcher-run`, `assessor-live`, `rollout ARGS=…` y los
+  `config/lab-*.properties`): solo los usan los escenarios. Se mueven a `experiments/`.
+- **`make lab-demo`** (las demostraciones de la fase 3 contra el lab sin recursos): la ruta 2 ya las cubre con el
+  operador. Se puede quedar como prueba interna del CI, sin aparecer en el README.
+
+### 5.4 Los documentos
+
+Los ocho documentos actuales son un **diario de diseño**: valioso, pero no una puerta de entrada. Propuesta: **no
+reescribir la historia**, sino escribir una guía corta nueva y dejar el diario como está, con un aviso al principio.
+
+```
+README.md                    qué es, el problema en un dibujo, las cuatro rutas, estado, licencia
+docs/
+  README.md                  índice y orden de lectura
+  guia/
+    01-el-problema.md        FORWARD, la excepción BACKWARD y por qué hace falta coordinarla (de 01 y 03)
+    02-como-funciona.md      los seis procesos, los eventos y el operador, con el recorrido de un rollout (de 07)
+    03-recursos.md           referencia de SchemaGovernance, SchemaRollout, SchemaRolloutAck, SchemaRolloutWaiver
+    04-contratos.md          las seis familias de eventos (de 04)
+    05-rutas.md              las cuatro rutas en detalle: requisitos, comandos, qué ver
+  diario/                    01-08 tal cual, con el aviso "documento histórico: el estado actual está en guia/"
+experiments/
+  README.md                  qué se investigó y qué se aprendió (de docs/05 §6), un párrafo por experimento
+  01-…18-*.sh                los escenarios, con los scripts que solo usan ellos (sr-probe, watch-roll, check-facts)
+  config/                    los config/lab-*.properties de los procesos lanzados desde la máquina
+```
+
+`docs/06-resumen-decisiones.md` es el más útil para quien profundiza: se queda en `diario/`, enlazado desde la guía.
+
+### 5.5 Nombres definitivos (decisión 1)
+
+Hoy el nombre (`avro-notifications-operator`) se queda corto: el proyecto coordina rollouts de esquemas, y las
+notificaciones son solo una pieza. Lo que hay que fijar, todo de una vez:
+
+| Qué | Hoy | Propuesta (si el nombre fuera `schema-rollout-operator`) |
+|---|---|---|
+| Repositorio | `avro-notifications-operator` | `schema-rollout-operator` |
+| Paquete raíz y `groupId` | `lab`, `lab.avronotifications` | `io.github.<usuario>.schemarollout` |
+| Grupo de los CRD | `governance.example.com` | `schemarollout.<usuario>.github.io` |
+| Jar, imagen, orden | `avro-watcher.jar`, `avro-notifications:dev`, `avro` | `schema-rollout.jar`, `schema-rollout:dev`, `srctl` |
+| Namespace del operador | `schema-operator` | `schema-rollout-system` |
+
+El paquete y el grupo de los CRD llevan un dominio que debe ser tuyo; para un proyecto personal, lo habitual es el de
+GitHub Pages (`<usuario>.github.io`). Eso liga el código a tu usuario de GitHub, y está bien que lo decidas tú.
+
+El renombrado se hace con un script (no con el IDE) y se verifica con todo: `make it` y las tres rondas de
+demostraciones.
+
+### 5.6 Licencia, CI y portabilidad
+
+- **Licencia Apache-2.0** (decisión 5): la misma que Kafka, Strimzi y el Java Operator SDK, con concesión de patentes.
+  Hay que revisar las licencias de las dependencias: las imágenes de Confluent (Schema Registry) solo se usan, no se
+  redistribuyen, pero conviene decirlo en el README.
+- **`Makefile` portable:** sin `DOCKER_HOST` de Colima por defecto. Si existe el perfil `testcontainers` de Colima se
+  usa, si no, el Docker normal. Partido en ficheros (`make/*.mk`) y con `make help` agrupado por ruta.
+- **CI con GitHub Actions**, tres trabajos, con las acciones fijadas a una versión:
+
+| Trabajo | Cuándo | Qué | Tiempo estimado |
+|---|---|---|---|
+| `build` | Cada push y PR | `mvn verify`: unitarios e integración (Testcontainers en el Docker del runner) | ~5 min |
+| `compose` | Cada push y PR | `make demo-up demo`: las cinco demostraciones | ~8 min |
+| `kind` | Manual y semanal (decisión 6) | kind, Strimzi, el operador y `make lab-demo-k8s` | ~20 min |
+
+### 5.7 Privacidad y publicación
+
+- **Nombres de los clusters** (decisión 3): `bss` y `cdr` parecen nombres de sistemas de una operadora. Propuesta:
+  `orders` y `payments` (neutros y coherentes con los dominios `sales` y `billing` del ejemplo). Afecta a `infra/`,
+  `config/`, demostraciones, tests (los volcados de `_schemas` usados como fixtures llevan `bss.` en los subjects) y
+  documentos.
+- **Una revisión de los documentos 01-07** buscando detalles de contexto (número y tipo de clusters, nombres de
+  equipos, cifras) que en conjunto apunten a un caso real. Se cambian o se generalizan.
+- **Una comprobación automática local, fuera del repositorio:** un script con la lista de palabras prohibidas (la lista
+  misma no puede publicarse) que se pasa antes de cada commit.
+- **git:** `git init` con `user.email` propio del repositorio (tu correo personal o el *noreply* de GitHub), nunca el
+  global. Un primer commit limpio; no hay historia previa que limpiar.
+- **La nota "Proyecto personal y privado. No publicar ni compartir."** se queda en el README y en este documento hasta
+  que decidas publicar. Quitarla forma parte de ese paso, no de esta fase.
+
+### 5.8 Cómo se hará
+
+| Paso | Qué | Riesgo |
+|---|---|---|
+| 5.1 | Nombres de los clusters y renombrado técnico (paquete, `groupId`, CRD, jar, imagen, orden), con script | Medio: toca casi todo; red: `make it` y las demostraciones |
+| 5.2 | Rutas: retirar la plataforma a mano y `LAB=colima`, mover escenarios y procesos desde la máquina a `experiments/` | Bajo |
+| 5.3 | `Makefile` portable y partido; `make help` por rutas | Bajo |
+| 5.4 | Documentos: README nuevo, `docs/guia/`, `docs/diario/`, `experiments/README.md`; revisión de contexto de 01-07 | Medio: es mucho texto |
+| 5.5 | Licencia, CI (tres trabajos) y la comprobación local de privacidad | Bajo |
+| 5.6 | `git init` local con el correo del repositorio, primer commit; documentar la fase 5. **Sin subir nada** | — |
+
+### 5.9 Decisiones
+
+Respuestas del 2026-11-21:
+
+| # | Decisión | Respuesta |
+|---|---|---|
+| 1 | El nombre | `schema-rollout-operator`, pero con **`avro`** en el nombre. Usuario de GitHub: `pablo-terrobav`. Los nombres derivados, pendientes de confirmar (§5.10) |
+| 2 | El idioma | Castellano, con un `README.en.md` corto |
+| 3 | Los clusters | **Se quedan `bss` y `cdr`** (se retira la propuesta de §5.7) |
+| 4 | Retirar rutas | Sí: lo obsoleto o lo que ya no tenga sentido se quita (§5.3) |
+| 5 | La licencia | Apache-2.0 |
+| 6 | El CI de kind | Se hablará en detalle al acercarse el paso del CI |
+| 7 | Helm | Más adelante: empaquetar la instalación del operador (CRD, RBAC, `Deployment`) en un chart |
+| 8 | El perfil `strimzi-lab` | Se borrará cuando lo demás esté cerrado |
+
+`gh` está instalado, pero no se usa en esta fase.
+
+### 5.10 Paso 5.1: el renombrado (✅ 2026-11-21)
+
+Los nombres derivados de la decisión 1, confirmados:
+
+| Qué | Antes | Ahora |
+|---|---|---|
+| Proyecto | `avro-notifications-operator` | `avro-schema-rollout-operator` |
+| `groupId` y padre de Maven | `lab.avronotifications`, `avro-notifications-parent` | `io.github.pablo-terrobav`, `avro-schema-rollout-parent` |
+| Paquete Java | `lab` | `io.github.pabloterrobav.avrorollout` (sin guion: Java no lo admite) |
+| Grupo de los CRD | `governance.example.com` | `avrorollout.pablo-terrobav.github.io` |
+| Jar e imagen | `avro-watcher.jar`, `avro-notifications:dev` | `avro-schema-rollout.jar`, `avro-schema-rollout:dev` |
+| Orden en los contenedores | `avro` | `avro-rollout` (`avro` a secas se confunde con las herramientas de Apache Avro) |
+| Operador | namespace y `Deployment` `schema-operator`; `make schema-operator` | namespace `avro-rollout-system`, `Deployment` `avro-rollout-operator`; `make rollout-operator` |
+| Proyecto de Compose | `avro-notifications` | `avro-schema-rollout` |
+
+**Qué no cambia, a propósito:**
+
+- **Las identidades** (`KafkaUser avro-watcher`, `avro-coordinator`…) y los `client.id`: son nombres de la plataforma,
+  no del artefacto.
+- **Los namespaces Avro de los contratos** (`platform.schemaecosystem.v1`): forman parte del formato de los eventos.
+  Cambiarlos cambia el nombre completo de los records y, con él, la compatibilidad de los esquemas ya registrados.
+- **Los namespaces Avro de los esquemas de prueba** (`lab.customers`, `lab.ping`…): son datos de los fixtures.
+- **Los documentos 01-08**: son historia; el paso 5.4 los pasa a `docs/diario/` con un aviso.
+- **El directorio local** del proyecto: renombrarlo es cosa tuya (Claude guarda su memoria por ruta).
+
+**Cómo se hizo:** un script (paquetes por expresión regular limitada a los once subpaquetes reales, y una tabla de
+sustituciones de texto fuera de `docs/`), más unos pocos cambios a mano (el namespace del operador, los objetivos del
+`Makefile`, la orden). En el lab se retiró primero lo antiguo con el operador viejo aún en marcha (recursos, CRD,
+namespace y RBAC), para que los finalizers se resolvieran, y se instaló lo nuevo.
+
+**Qué se encontró:** la copia de compilación conservaba los `target/` anteriores, con las clases del paquete `lab` y el
+CRD viejo dentro del jar (y los tests contados dos veces). La compilación de verificación ahora borra `target/` antes.
+
+**Resultado:**
+
+| Prueba | Resultado |
+|---|---|
+| `make it`, desde cero | 189 unitarios y 15 de integración en verde; el jar no contiene nada de `lab/` ni del grupo antiguo |
+| `make rollout-operator governance C=bss` | Los CRD nuevos, el operador en `avro-rollout-system` y la plataforma `Ready 6/6` con la imagen nueva |
+| Las tres rondas de demostraciones | Con el operador 6 ✅, contra el lab (4a) 5 ✅ y Compose 5 ✅: 16 de 16 en 1.035 s |
+
+### 5.11 Paso 5.2: las rutas (✅ 2026-11-21)
+
+**Qué se retiró:**
+
+| Qué | Por qué |
+|---|---|
+| `LAB=colima` (la rama del `Makefile`, `PROFILE`, `K3S_VERSION`) | kind funciona igual en un Mac; el lab de Colima solo existía porque fue el primero |
+| Los objetivos `bss`, `bss-sr`, `bss-sr-forward`, `bss-schemas-raw`, `bss-users`, `bss-toolbox`, `bss-certs`, `bss-phase3` | De las fases 0-3 del laboratorio: los genéricos `cluster-*` y `schemas-raw` con `C=` hacen lo mismo (uno ya estaba marcado como obsoleto) |
+| La plataforma escrita a mano (`infra/platform/`, `make platform`, `platform-down`) | La genera el operador; `GovernanceManifestsTest` comprueba lo que genera |
+
+**Qué se movió a `experiments/`:**
+
+| Antes | Ahora |
+|---|---|
+| `scenarios/01-18` | `experiments/01-18` (la raíz que calculan es la misma: siguen a un nivel del repositorio) |
+| `config/lab-*.properties` (los procesos desde la máquina) | `experiments/config/` (los certificados, ahora en `../../.lab/certs/`) |
+| `scripts/sr-probe`, `watch-roll`, `check-facts`, `extract-certs`, `register-contract` | `experiments/scripts/` (solo los usan los experimentos) |
+| Los objetivos de los procesos desde la máquina (`watcher-run`, `assessor-live`, `rollout`…), `cluster-certs` y `contract-register` | `experiments/experiments.mk`, incluido desde el `Makefile`; `make exp-setup C=` prepara certificados y contratos |
+
+`cluster-all` ya no extrae certificados ni registra contratos: solo hace falta para los experimentos (la plataforma la
+pone el operador, que registra los contratos). En `scripts/` queda `new-cluster.sh`, que ahora genera la configuración
+del cluster nuevo en `experiments/config/`. `config/compose/` se queda: es la configuración de la ruta de Compose.
+
+**Qué se encontró:** `make help` no mostraba los objetivos con cifras (`lab-demo-k8s`): la expresión no admitía
+dígitos. Y con dos ficheros, `grep` antepone el nombre de cada uno; ahora va con `-h`.
+
+**Resultado:**
+
+| Prueba | Resultado |
+|---|---|
+| `make it` | 189 unitarios y 15 de integración en verde |
+| Ruta 2: `make governance C=bss`, `make lab-demo-k8s-2` y `make lab-demo-1` | `Ready 6/6`; 18 y 4 comprobaciones ✅ |
+| Ruta 4: `make exp-setup C=bss` y `make watcher-dump C=bss` | Certificados y contratos; el Watcher desde la máquina lee los 196 hechos por el listener externo |
+| `make help` | 54 objetivos, los de los experimentos marcados por su fichero |
+
+### 5.12 Paso 5.3: un Makefile portable, por rutas (✅ 2026-11-21)
+
+**El Docker, sin rutas de Colima escritas a mano.** Antes cada objetivo llevaba `DOCKER_HOST=$(LAB_DOCKER)`,
+`$(IT_DOCKER)` o `$(DEMO_DOCKER)`, con el perfil `testcontainers` de Colima por defecto: en Linux o en un CI había que
+pasar los tres. Ahora el `Makefile` decide una vez y lo exporta a todos los comandos:
+
+| Orden | Docker que se usa |
+|---|---|
+| 1 | `DOCKER_SOCKET=unix:///ruta/docker.sock` si se pasa |
+| 2 | El perfil `testcontainers` de Colima, si existe (`~/.colima/testcontainers`) |
+| 3 | El del entorno: `DOCKER_HOST` o, sin él, el del sistema (Linux, un CI, Docker Desktop) |
+
+El 2 va **antes** que el `DOCKER_HOST` del entorno a propósito. Al probarlo se vio que en esta máquina el shell ya
+trae `DOCKER_HOST` apuntando al perfil `default` de Colima: si el entorno ganara, el cluster de kind y Compose
+acabarían en el perfil que no se toca (D-02). `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE` solo se exporta con el socket de
+Colima, que es donde hace falta. `make docker-info` dice qué Docker se usaría y si responde.
+
+**Un fichero por ruta**, y `make help` (también `make` a secas) los lista agrupados con `##@`:
+
+| Fichero | Ruta |
+|---|---|
+| `Makefile` | El Docker, la ayuda, `colima-up` / `colima-down` y los `include` |
+| `make/compose.mk` | 1. Probarlo con solo Docker: `demo-up`, `demo`, `demo-status`, `demo-down` |
+| `make/lab.mk` | 2. El lab: `lab-up`, `operator` (Strimzi), `cluster-all C=`, `schemas-raw`, `status` |
+| `make/operator.mk` | 2. El operador: `rollout-operator`, `governance C=`, `lab-demo-k8s`, `lab-demo` |
+| `make/dev.mk` | 3. Desarrollar: `build`, `it` |
+| `experiments/experiments.mk` | 4. Experimentos: `exp-setup C=`, los procesos desde la máquina, `rollout ARGS=` |
+
+**Nombres que cambian:** `it-up` / `it-down` pasan a `colima-up` / `colima-down` (el Docker es de todo el proyecto, no
+solo de los tests); `watcher-build` pasa a `build` (compila los cinco módulos); `status` ya no llama a `colima list`.
+Desaparecen `LAB_DOCKER`, `IT_DOCKER`, `DEMO_DOCKER` y el prefijo `$(KIND)`: con el `DOCKER_HOST` exportado, `kind`,
+`docker` y `docker compose` se llaman tal cual. El `make` de macOS es el 3.81, así que no se usa nada más moderno.
+
+**Resultado:**
+
+| Prueba | Resultado |
+|---|---|
+| `make docker-info` (sin nada; con `DOCKER_SOCKET=`; sin el perfil de Colima) | `testcontainers`; el pasado; el del entorno |
+| `make it`, sin pasar el socket | 189 unitarios y 15 de integración en verde |
+| `make lab-up rollout-operator governance C=bss` (imagen reconstruida y cargada con `kind load`) | `Ready 6/6` |
+| `make lab-demo-k8s-1` y `make lab-demo-k8s-4` | 4 y 11 comprobaciones ✅ |
+| `make demo-up demo-2 demo-down` | 13 comprobaciones ✅ |
+
+### 5.13 Los experimentos 01-18, comprobados tras la mudanza (✅ 2026-11-21)
+
+**Cómo se probó.** Primero sobre el `bss` del lab que ya había (con los datos de las demos), quitando su plataforma; ahí
+salieron los primeros hallazgos. Después, para reproducir las condiciones de docs/05, sobre un lab **recién creado**
+(`make lab-delete lab-up operator cluster-all C=bss cluster-all C=cdr exp-setup C=bss exp-setup C=cdr`) y los 18 en
+orden, cada salida comparada con su cabecera y con docs/05. Al final, el lab vuelve a su estado normal
+(`make rollout-operator governance C=bss`) y `make lab-demo-k8s` pasa 6/6 sobre él.
+
+**Qué se encontró y se corrigió:**
+
+| # | Hallazgo | Corrección |
+|---|---|---|
+| 1 | En `cli/target/` del repositorio solo estaba el jar con el nombre antiguo (las compilaciones se hacían en la copia del scratch); los experimentos usan `cli/target/avro-schema-rollout.jar` | `make build` en el repositorio. Ya está en el procedimiento |
+| 2 | El 01 apuntaba por defecto a `localhost:18081`, el port-forward retirado con `bss-sr-forward`; y el reemplazo del 5.2 dejó una frase rota en su cabecera | NodePort 32181, como los demás |
+| 3 | Fechas fijas en los rollouts del 11-18 (14 a 30 de diciembre): el 12 ya había caducado (su recordatorio D-3 depende del reloj real) y los demás caducarían en semanas | `in_days <n> [HH:MM]` (GNU y BSD `date`), con desfases que hoy dan las mismas fechas |
+| 4 | `coordinate … \| head -2` con `set -o pipefail`: SIGPIPE (código 141) en cuanto el coordinador imprime más de dos líneas | `sed -n 1,2p` (lee todo); también en el 11 y el 12 |
+| 5 | El 11 y el 12 cogían el id del rollout con `grep` sin filtrar: con un rollout anterior del mismo subject, dos ids | Como ya hacían el 14-18: el más reciente (`tail -1`) y, al empezar, se cancelan los activos de ese subject |
+| 6 | El 14 necesitaba tráfico previo (el group `crm-sync` en `accountcreated`) que se hizo a mano y su cabecera remitía a unos "comandos de docs/05 §6p" que no existen | Paso 0 del propio 14: 3 mensajes y el group, solo si `crm-sync` no existe |
+| 7 | El 17 escribía en el wire los ids 38 y 39 **escritos a mano** (`\046`, `\047`): en otro lab son esquemas de otros subjects, y el suelo salía `null -> null` | Pide al SR los ids de la v1 y la v2 de `offer` y los codifica en los 4 bytes de la cabecera |
+| 8 | Nada impedía lanzar los procesos desde la máquina con la plataforma dentro: dos copias de cada proceso, con las mismas identidades, sobre los mismos topics | `experiments/scripts/no-platform.sh`: lo llaman `make exp-guard` (requisito de `exp-setup` y de los `*-run`/`*-live`/`rollout`) y los escenarios 09-18 |
+
+**Lo que se vio de compartir cluster con las demos** (motivo del guardia y del procedimiento): el reloj simulado del 11
+(`-Drollout.now`) marcó OVERDUE dos rollouts de las demos, y el notificador del 12 entregó todo lo pendiente del
+cluster (56 avisos, la mayoría de las demos). Los experimentos 01-13 se pensaron para ejecutarse **una vez, en orden,
+sobre un lab nuevo**: al repetirlos, el SR devuelve el id de un esquema ya registrado y no hay cambio (docs/05 §6p,
+aprendizaje 1). Hacerlos repetibles exigiría rediseñar varios (el 09 borra "la versión 1" de su subject); no se hace.
+
+**Resultado en el lab nuevo:**
+
+| Escenarios | Resultado |
+|---|---|
+| 01-03 | Los 409 esperados, los cuatro hechos del 02 (ninguno por el 409 ni por el re-registro), la evasión del transitivo por soft delete |
+| 04, 05, 07 | 36 → 28 records; con `min.compaction.lag.ms` no se compacta nada (32 → 32); `SOURCE_GAP_DETECTED` y `from` = FORWARD (lo publicado), no null. Diferencia: docs/05 contaba 31 → 19 → 18 (aquí los contratos ya están registrados) y la segunda pasada no quita ningún tombstone (probablemente Kafka 4.0, no verificado) |
+| 06, 08 | Misma huella estructural y distinto id entre `bss` y `cdr`; `order` v3 BACKWARD_ONLY; `invoice` v3 FULL frente a las vivas y BACKWARD_ONLY frente a todas |
+| 09, 10 | Las nueve evaluaciones esperadas; en vivo, 1 s; al ponerse al día no republica nada |
+| 11-13 | Ciclo completo con sus dos rechazos y el OVERDUE; fallo simulado, reintento sin duplicados, D-3 y D-1 (solo a `pricing`); `coupon` con rollout no se denuncia, `voucher` sin rollout sí |
+| 14-16 | Participantes del lineage y `analytics-batch` añadido tras el anuncio; violación por el wire y liberación detectada; anomalías → ROLLED_BACK, y COMPLETED con los groups al día |
+| 17, 18 | Suelo null → 1 → 2 → null y el `PREMATURE_SCHEMA_USE` de docs/05 §6u; `TENANT_ADDED_DURING_ROLLOUT`, `UNBOUNDED_RETENTION` y `TOPIC_DELETED_WITH_CONSUMERS` |
+| Guardia | Con el `SchemaGovernance` de `bss`: `make watcher-run` y el 10 se niegan a arrancar; `cdr` (sin plataforma) pasa |
+| `make lab-demo-k8s` después | 6/6 |
+
+
+### 5.14 Paso 5.4: los documentos (✅ 2026-11-22)
+
+**Hecho:**
+
+| Qué | Resultado |
+|---|---|
+| `README.md` | Reescrito como puerta de entrada: qué es, el problema con un dibujo, cómo funciona (los seis procesos, un `SchemaRollout` de ejemplo y los cuatro recursos), las cuatro rutas con sus comandos, estado, documentación y licencia. Fuera: la tabla de estado del 12 de noviembre, el dibujo del Colima `strimzi-lab` (k3s, retirado) y el árbol del repositorio (pasa a `docs/README.md`) |
+| `README.en.md` | Resumen corto en inglés (decisión 2): problema, cómo funciona, los cuatro recursos, un bloque de comandos por ruta, estado y licencia. Se enlazan entre sí |
+| `docs/diario/` | Los documentos 01-08, movidos tal cual. Cada uno lleva un aviso al principio: es historia, el estado actual está en la guía, y los nombres pueden ser anteriores a la fase 5. El 08 sigue vivo: su aviso lo dice |
+| Referencias `docs/0N` | Cambiadas a `docs/diario/0N` en código, `infra/`, `make/`, demostraciones y experimentos (88 ficheros, solo comentarios). **No** se tocan: el propio diario (se deja como se escribió), los `.avsc` de `contract/` (el `doc` es parte del esquema registrado) y los volcados de `_schemas` usados como fixtures |
+| `docs/guia/` | Cinco documentos nuevos: el problema, cómo funciona, los recursos (referencia de los cuatro CRD sacada de las clases), los contratos y las rutas |
+| `docs/README.md` | Índice: orden de lectura según lo que se busque, la guía, el diario y el árbol del repositorio |
+| `experiments/README.md` | Qué son (observan, no se comprueban solos), las tres condiciones (lab nuevo, en orden, sin `SchemaGovernance`), el procedimiento, una fila por experimento (qué se investigó, qué se aprendió y su sección de `docs/diario/05`), qué hay en la carpeta y la diferencia conocida del 04 |
+
+Comprobado con un script: todos los enlaces relativos (y sus anclas) de los README, la guía y el diario apuntan a algo
+que existe. Falta solo `LICENSE` (paso 5.5).
+
+**Revisión de contexto de 01-07** (2026-11-22). Búsqueda en todo el repositorio de nombres de empresa, productos de
+nube y herramientas, número de clusters, cifras y datos personales: **ningún nombre de empresa**. Lo que podía apuntar
+a un caso real era la combinación de detalles, y se ha generalizado:
+
+| Detalle | Dónde | Ahora |
+|---|---|---|
+| Tres clusters con nombre (`bss`, `cdr`, `corp`) | 01 (anexo), 02, 04, 05 | "Varios clusters" (en el lab, `bss` y `cdr`), "uno por cluster" |
+| Un almacén de datos concreto, "ya usado para auditoría" | 04 §2 y §12 | "un almacén analítico" |
+| Un producto de chat concreto como canal | 03, 05, 07 | "un chat, email o un gestor de incidencias" |
+| Kubernetes "en la nube"; listeners con mTLS **y OAuth** | 01 (anexo) | Kubernetes; mTLS |
+| El funcionamiento del operador de topics del caso (llamadas recurrentes, AdminClient, pipeline de CI al fusionar, ficheros por entorno como catálogo, SR de solo lectura y de lectura-escritura, `POST` para producir) | 02 §2, 01 (anexo) | Tres frases genéricas. Las implicaciones y los requisitos, que son lo que usa el diseño, se quedan |
+
+El aviso del diario dice ahora que se han generalizado algunos detalles del caso de partida. **Se deja a propósito:**
+`corp` en el `doc` de dos contratos (`schemafacts`, `assessments`) y en los volcados de `_schemas` de los tests:
+cambiarlo es una versión nueva de esos contratos; se hará en su próxima evolución real. `ENSURE_TOPIC` sigue como
+método de evidencia en `lineagefacts`: es un concepto genérico.
+
+**Paso 5.4 hecho.**
+
+### 5.15 Paso 5.5 (1/2): licencia y comprobación de privacidad (✅ 2026-11-22)
+
+**Licencia.** `LICENSE` con el texto de Apache-2.0 tal cual, copiado de dos jars de proyectos Apache del repositorio
+local de Maven (los dos idénticos al texto canónico) y no escrito a mano. El apéndice conserva sus corchetes de
+ejemplo, como se distribuye siempre. El `pom` padre la declara (`<licenses>`). No hay `NOTICE`: Apache-2.0 no lo exige,
+y el aviso de copyright (con qué nombre) es decisión del autor.
+
+**Comprobación de privacidad, fuera del repositorio** (§5.7). Tres ficheros en una carpeta de configuración del
+usuario, que no se publican: la lista de patrones prohibidos (la lista misma delataría lo que protege), el script y un
+hook `pre-commit` que lo llama. El script:
+
+- revisa el **contenido y el nombre** de cada fichero que se versionaría: con git, lo que diga `git ls-files` (o, con
+  `--staged`, el contenido del índice, que es lo que va en el commit); sin git, todo menos lo que ignora `.gitignore`;
+- con git, exige que el repositorio tenga **su propio `user.email`** y que ni ese correo ni los autores de los commits
+  choquen con la lista;
+- sale con 1 y enseña cada coincidencia.
+
+Probado con coincidencias sembradas (las prohibidas salen, el usuario de GitHub pasa), sin y con git, con un correo
+prohibido y con el índice. La prueba encontró un fallo del propio script: con `pipefail`, `grep -q` cortaba la tubería
+y los ficheros grandes se tomaban por binarios **sin leerlos**. Corregido (el contenido va a un temporal), y comprobado
+con una palabra prohibida al final de una copia del documento más largo. Con el script ya bien, la primera pasada real
+encontró dos menciones en la tabla de §5.14 (este documento), reescritas. **Resultado: 251 ficheros, ninguna
+coincidencia.**
+
+Límite: no revisa el contenido de la historia de git, solo sus autores. No hace falta mientras el primer commit (5.6)
+salga limpio y el hook esté puesto desde el principio.
+
+### 5.16 Paso 5.5 (2/2): el CI, diseño (acordado 2026-11-23)
+
+Un workflow, `.github/workflows/ci.yml`, con tres trabajos en `ubuntu-latest`. **Cada trabajo llama a objetivos de
+`make`**, los mismos que en local: lo que falle en el CI se reproduce en la máquina (la detección de Docker de §5.12
+usa el Docker del runner sin tocar nada).
+
+| Trabajo | Cuándo | Qué | Si falla, guarda | Tiempo |
+|---|---|---|---|---|
+| `build` | Push a `main` y PR | Java 21 (Temurin, caché de `~/.m2`) y `make it` | Informes de surefire y failsafe | ~5 min |
+| `compose` | Push a `main` y PR, en paralelo con `build` | `make demo-up demo`; siempre `make demo-down` al final | `make ci-diagnostics`: logs de los seis procesos y el buzón | ~8 min |
+| `kind` | A mano (`workflow_dispatch`) y semanal (`schedule`) | `kind`, `kubectl` y `helm` con versión fija; `make lab-up operator cluster-all C=bss rollout-operator governance C=bss lab-demo-k8s` | `make ci-diagnostics`: recursos, pods, eventos y logs de la plataforma y del operador | ~20 min |
+
+**Decisiones (2026-11-23):**
+
+| # | Decisión | Respuesta |
+|---|---|---|
+| 1 | Cuándo corre `kind` | A mano y semanal. `build` y `compose` cubren cada push |
+| 2 | Cómo se fijan las acciones | Por SHA de commit, con la versión en un comentario |
+| 3 | Diagnóstico al fallar | Un objetivo de `make` nuevo, `ci-diagnostics`: vuelca sin `-f` (los `*-logs` actuales siguen los logs y colgarían el trabajo). Sirve también en local |
+| 4 | Validación sin subir nada | `actionlint` para el YAML y los tres trabajos ejecutados en local |
+
+**Común:** `permissions: contents: read`, sin secretos (no se publica nada), `concurrency` que cancela la ejecución
+anterior de la misma rama, y un `timeout-minutes` por trabajo.
+
+**Fuera del CI, a propósito:** los experimentos (una vez, en orden, observan), `cdr` (con un cluster basta para el
+operador), la comprobación de privacidad (su lista no puede estar en el repositorio: hook local) y publicar imágenes o
+el chart.
+
+**Límite:** el workflow no se ejecuta de verdad hasta que el repositorio se suba. Lo que se valida antes es el YAML
+(`actionlint`) y los comandos de cada trabajo en local; el runner puede tener diferencias que aquí no se ven.
+
+### 5.17 Paso 5.5 (2/2): el CI, hecho (✅ 2026-11-23)
+
+| Qué | Resultado |
+|---|---|
+| `.github/workflows/ci.yml` | Los tres trabajos de §5.16. Acciones fijadas por SHA de commit (checkout v7.0.1, setup-java v6.2.0, upload-artifact v7.0.2), elegidas con al menos dos semanas publicadas; entradas comprobadas en el `action.yml` de cada SHA. `persist-credentials: false`. kind 0.33.0, kubectl 1.34.1 y helm 3.19.0 (las versiones del lab), descargados de su origen oficial con la suma SHA-256 escrita en el workflow |
+| `make/ci.mk` | `make ci-diagnostics`: vuelca en `ci-diagnostics/` (ignorado por git) lo que esté en marcha. Compose: `ps`, logs, estado de los rollouts y el buzón (copiado a una carpeta visible: upload-artifact no sube ficheros ocultos). Lab: nodos, pods, eventos, recursos de Strimzi, los cuatro recursos del operador, sus logs, los de la plataforma de cada `SchemaGovernance`, `describe` de sus pods y el log del Cluster Operator |
+| `make demo-up` | Crea `.demo/readers` y `.demo/outbox` antes de arrancar Compose. En Linux, si las crea Docker son de root (los procesos corren como root): el host no podría escribir los lectores ni `demo-down` borrar el buzón. En el Mac no se ve |
+| README, README.en, guía 5 | Dicen que el CI existe y qué ejecuta |
+
+**Cómo se probó (sin subir nada):**
+
+| Prueba | Resultado |
+|---|---|
+| `actionlint` 1.7.12 (con `shellcheck` para los `run:`) | Sin avisos |
+| `build`: `make it` | 189 unitarios y 15 de integración, sin fallos, en 1:15 |
+| `compose`: `make demo-up demo`, `make ci-diagnostics`, `make demo-down` | 5 ✅ en 5:20; diagnóstico completo; `demo-down` limpia `.demo` |
+| `kind`, **desde cero** (`make lab-delete` antes): `make lab-up operator cluster-all C=bss`, `make rollout-operator governance C=bss`, `make lab-demo-k8s` | 3:27 + 0:10 (imagen en la caché de Docker; en el runner se construye: unos minutos más) + 6:23. **6 ✅**, `Ready 6/6` |
+| `make ci-diagnostics` con el lab | Los nueve ficheros con contenido; los "not found" que salen son eventos reales del arranque, no fallos del volcado |
+
+**Lo que no se ha podido probar:** el workflow en GitHub. Diferencias posibles del runner: la imagen de la plataforma se
+construye sin caché (más tiempo), la memoria del runner (el trabajo `kind` va justo con 7-8 GB si el repositorio es
+privado; con uno público hay más) y los permisos de Linux sobre los volúmenes (cubierto en `demo-up`, no probado). Los
+`schedule` de GitHub solo corren en la rama por defecto y se desactivan tras 60 días sin actividad en el repositorio.
+
+**Efecto en el lab:** se borró y se recreó (con permiso): queda `bss` con la plataforma; `cdr` ya no existe
+(`make cluster-all C=cdr` lo vuelve a crear).
+
+**Paso 5.5 hecho.** Queda el 5.6: `git init` con el correo del repositorio, el hook de privacidad y el primer commit,
+sin subir nada.
+
+### 5.18 Paso 5.6: el repositorio git (✅ 2026-11-23)
+
+- **`git init`** con la rama `main`, en la carpeta de siempre (su nombre local no cambia; el del repositorio en
+  GitHub será `avro-schema-rollout-operator`).
+- **Identidad propia del repositorio** (`git config --local`, la global no se toca): autor `pablo-terrobav` y el
+  correo `noreply` de GitHub de esa cuenta. Nunca el correo del trabajo: el correo de un commit es permanente y sale
+  en cada copia del repositorio.
+- **Sin firma en este repositorio** (`commit.gpgsign false`, local). La configuración global firma con una clave del
+  trabajo, y eso ataría los commits a la identidad corporativa. Si hacen falta commits verificados, se hará con una
+  clave personal.
+- **El hook de privacidad** enlazado: `.git/hooks/pre-commit` → la comprobación de §5.15, sobre lo que va en cada
+  commit. `.git/hooks/` no se versiona: hay que enlazarlo en cada copia del repositorio.
+- **`.gitignore`**: además de lo de siempre, `ci-diagnostics/`, `.DS_Store`, `.idea/` y `.vscode/`.
+- **Un primer commit** con todo, revisado antes por la comprobación de privacidad. **Sin remoto y sin push**:
+  publicarlo es un paso aparte, decisión del autor, que incluye quitar la nota "Proyecto personal y privado".
+
+**Fase 5 hecha.** Quedan fuera, para después: el chart de Helm, la primera ejecución real del CI (al subir el
+repositorio) y borrar el perfil de Colima `strimzi-lab`.

@@ -1,0 +1,13 @@
+# Solo lo que necesita la compilación (lista de permitidos): fuera target/, .lab/, docs/, infra/…
+*
+!pom.xml
+!contract/pom.xml
+!contract/avro
+!core/pom.xml
+!core/src
+!runtime/pom.xml
+!runtime/src
+!operator/pom.xml
+!operator/src
+!cli/pom.xml
+!cli/src

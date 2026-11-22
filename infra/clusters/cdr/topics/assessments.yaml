@@ -1,0 +1,16 @@
+# Topic de evaluaciones del cluster cdr (familia assessments, docs/diario/04 §2). Mismo criterio que schemafacts.
+# Son derivadas y recalculables, pero se conservan: auditar qué se dijo y con qué reglas (rulesetVersion).
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: cdr.platform.assessments.v1
+  namespace: cdr
+  labels:
+    strimzi.io/cluster: cdr
+spec:
+  partitions: 3
+  replicas: 1
+  config:
+    retention.ms: -1
+    cleanup.policy: delete
+    min.insync.replicas: 1

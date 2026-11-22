@@ -1,0 +1,34 @@
+# Topics de tenant del laboratorio (D-122): <cluster>.<dominio>.<subject>.<versión>.<tenant>, como en el caso de partida
+# (un mismo subject, varios topics por marca). Sirven para que el lineage tenga qué mirar.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: bss.sales.quote.v1.nimbus
+  namespace: bss
+  labels: { strimzi.io/cluster: bss }
+spec:
+  partitions: 2
+  replicas: 1
+  config: { retention.ms: 86400000, min.insync.replicas: 1 }
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: bss.sales.quote.v1.koala
+  namespace: bss
+  labels: { strimzi.io/cluster: bss }
+spec:
+  partitions: 4  # ampliado a 2 -> 4 en la prueba de topicfacts (docs/diario/05 §6r); no se puede reducir
+  replicas: 1
+  config: { retention.ms: 86400000, min.insync.replicas: 1 }
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: bss.customers.accountcreated.v1.nimbus
+  namespace: bss
+  labels: { strimzi.io/cluster: bss }
+spec:
+  partitions: 2
+  replicas: 1
+  config: { retention.ms: 86400000, min.insync.replicas: 1 }

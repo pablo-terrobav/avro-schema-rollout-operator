@@ -1,0 +1,16 @@
+.lab/
+*.p12
+*.jks
+*.password
+target/
+
+# modo Docker Compose: buzón y ficheros de las demostraciones
+.demo/
+
+# diagnóstico de make ci-diagnostics (el CI lo sube como artefacto)
+ci-diagnostics/
+
+# sistema y editores
+.DS_Store
+.idea/
+.vscode/

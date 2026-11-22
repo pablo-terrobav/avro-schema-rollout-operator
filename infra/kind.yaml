@@ -1,0 +1,15 @@
+# El cluster del lab en kind (fase 4a, docs/diario/08 §4.4): un solo nodo, sin ingress.
+# Los NodePorts que ya usan los manifiestos se publican en 127.0.0.1 del host, así que el listener externo de Kafka
+# (advertisedHost 127.0.0.1) y los Schema Registry quedan donde estaban, con kind o con Colima.
+#   bss: bootstrap 32100, broker 32101, SR 32181      cdr: 32200, 32201, 32281
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - { containerPort: 32100, hostPort: 32100, listenAddress: 127.0.0.1 }
+      - { containerPort: 32101, hostPort: 32101, listenAddress: 127.0.0.1 }
+      - { containerPort: 32181, hostPort: 32181, listenAddress: 127.0.0.1 }
+      - { containerPort: 32200, hostPort: 32200, listenAddress: 127.0.0.1 }
+      - { containerPort: 32201, hostPort: 32201, listenAddress: 127.0.0.1 }
+      - { containerPort: 32281, hostPort: 32281, listenAddress: 127.0.0.1 }

@@ -1,0 +1,106 @@
+# Confluent Schema Registry 7.9.11 para el cluster "cdr".
+# Strimzi no gestiona el Schema Registry: es un Deployment normal de Kubernetes.
+# Fase 2: se conecta a Kafka por el listener interno mTLS (9093) con el KafkaUser "schema-registry".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: schema-registry
+  namespace: cdr
+  labels:
+    app: schema-registry
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: schema-registry
+  template:
+    metadata:
+      labels:
+        app: schema-registry
+    spec:
+      # Sin service links: Kubernetes inyectaría variables como SCHEMA_REGISTRY_PORT=tcp://...
+      # que la imagen de Confluent interpreta como configuración y hacen fallar el arranque.
+      enableServiceLinks: false
+      containers:
+        - name: schema-registry
+          image: confluentinc/cp-schema-registry:7.9.11
+          ports:
+            - containerPort: 8081
+              name: http
+          env:
+            - name: SCHEMA_REGISTRY_HOST_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: SCHEMA_REGISTRY_LISTENERS
+              value: http://0.0.0.0:8081
+            - name: SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS
+              value: SSL://cdr-kafka-bootstrap.cdr.svc:9093
+            # Nombre por defecto, explícito porque es el topic que vigila el Watcher.
+            - name: SCHEMA_REGISTRY_KAFKASTORE_TOPIC
+              value: _schemas
+            # El default es 3: con un solo broker el SR no arrancaría.
+            - name: SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            # --- mTLS hacia Kafka ---
+            - name: SCHEMA_REGISTRY_KAFKASTORE_SECURITY_PROTOCOL
+              value: SSL
+            # Truststore: CA del cluster (firma el certificado del broker).
+            - name: SCHEMA_REGISTRY_KAFKASTORE_SSL_TRUSTSTORE_TYPE
+              value: PKCS12
+            - name: SCHEMA_REGISTRY_KAFKASTORE_SSL_TRUSTSTORE_LOCATION
+              value: /certs/ca/ca.p12
+            - name: SCHEMA_REGISTRY_KAFKASTORE_SSL_TRUSTSTORE_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: cdr-cluster-ca-cert, key: ca.password }
+            # Keystore: certificado de cliente del KafkaUser "schema-registry".
+            - name: SCHEMA_REGISTRY_KAFKASTORE_SSL_KEYSTORE_TYPE
+              value: PKCS12
+            - name: SCHEMA_REGISTRY_KAFKASTORE_SSL_KEYSTORE_LOCATION
+              value: /certs/user/user.p12
+            - name: SCHEMA_REGISTRY_KAFKASTORE_SSL_KEYSTORE_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: schema-registry, key: user.password }
+            - name: SCHEMA_REGISTRY_KAFKASTORE_SSL_KEY_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: schema-registry, key: user.password }
+            # Compatibilidad global: se deja el default de Confluent (BACKWARD) a propósito,
+            # para reproducir el escenario "subject sin config explícita".
+            - name: SCHEMA_REGISTRY_HEAP_OPTS
+              value: "-Xms256m -Xmx256m"
+          volumeMounts:
+            - { name: cluster-ca, mountPath: /certs/ca, readOnly: true }
+            - { name: user-cert, mountPath: /certs/user, readOnly: true }
+          resources:
+            requests: { memory: 512Mi, cpu: 100m }
+            limits:   { memory: 640Mi, cpu: "1" }
+          readinessProbe:
+            httpGet: { path: /subjects, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /, port: http }
+            initialDelaySeconds: 60
+            periodSeconds: 20
+      volumes:
+        - name: cluster-ca
+          secret: { secretName: cdr-cluster-ca-cert }
+        - name: user-cert
+          secret: { secretName: schema-registry }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: schema-registry
+  namespace: cdr
+spec:
+  # NodePort (D-39): lima reenvía los NodePorts de k3s a localhost del Mac, así el Watcher
+  # llega al SR en http://localhost:32281 sin depender de un port-forward (igual que D-34).
+  type: NodePort
+  selector:
+    app: schema-registry
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+      nodePort: 32281

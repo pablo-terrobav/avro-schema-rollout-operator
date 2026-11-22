@@ -1,0 +1,12 @@
+# Hechos de lineage del cluster bss (familia lineagefacts, docs/diario/04 §2). Retención larga: el grafo se reconstruye
+# de estos hechos. Clave = SubjectRef.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: bss.platform.lineagefacts.v1
+  namespace: bss
+  labels: { strimzi.io/cluster: bss }
+spec:
+  partitions: 3
+  replicas: 1
+  config: { retention.ms: -1, cleanup.policy: delete, min.insync.replicas: 1 }

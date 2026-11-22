@@ -1,0 +1,104 @@
+# Cluster Kafka "bss": KRaft, un único nodo con roles controller + broker.
+# Versión 3.9.0 para imitar el caso de partida; en la Fase 5 se actualizará a 4.0.0.
+#
+# Strimzi separa la definición del cluster (Kafka) de la de los nodos (KafkaNodePool).
+# Los pods no los gestiona un StatefulSet sino un StrimziPodSet propio de Strimzi.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaNodePool
+metadata:
+  name: dual-role
+  namespace: bss
+  labels:
+    strimzi.io/cluster: bss          # vincula el pool al cluster "bss"
+spec:
+  replicas: 1
+  roles:
+    - controller                     # quórum KRaft (sustituye a ZooKeeper)
+    - broker
+  storage:
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim       # PVC en el local-path-provisioner de k3s
+        size: 5Gi
+        deleteClaim: true            # en el lab, borrar el cluster borra los datos
+        kraftMetadata: shared        # el log de metadatos KRaft vive en este volumen
+  resources:
+    requests:
+      memory: 1Gi
+      cpu: 250m
+    limits:
+      memory: 1Gi
+      cpu: "1"
+  jvmOptions:
+    "-Xms": 512m
+    "-Xmx": 512m
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: Kafka
+metadata:
+  name: bss
+  namespace: bss
+  annotations:
+    strimzi.io/node-pools: enabled
+    strimzi.io/kraft: enabled
+spec:
+  kafka:
+    version: 4.0.0           # Fase 5 (D-66): paso 1 binarios, paso 2 metadata
+    metadataVersion: 4.0-IV3  # irreversible: ya no se puede volver a 3.9
+    listeners:
+      # Fase 2: sin listener en claro. Todos los clientes se autentican con certificado (mTLS),
+      # como los listeners mTLS del caso de partida.
+      - name: tls
+        port: 9093
+        type: internal               # clientes dentro de Kubernetes (Schema Registry, toolbox)
+        tls: true
+        authentication:
+          type: tls
+      - name: external
+        port: 9094
+        type: nodeport               # clientes fuera de Kubernetes (Watcher y kcat en el Mac)
+        tls: true
+        authentication:
+          type: tls
+        configuration:
+          # Colima (lima) detecta los Services NodePort de k3s y los reenvía a 127.0.0.1 del Mac.
+          # El broker anuncia 127.0.0.1 en lugar de la IP de la VM, así que los clientes del Mac
+          # no dependen de esa IP (que puede cambiar) ni del permiso de "Red local" de macOS
+          # (ver P-01, P-03 y P-04).
+          # Strimzi NO añade direcciones externas a los certificados de un listener NodePort,
+          # así que se declaran de forma explícita para que el cliente pueda verificar el hostname:
+          #  - advertisedHost: dirección que anuncia el broker Y que se añade como SAN a su certificado.
+          #  - alternativeNames: SAN extra para el certificado del bootstrap.
+          # Contrapartida: este listener solo sirve a clientes que corren en el propio Mac.
+          bootstrap:
+            nodePort: 32100
+            alternativeNames:
+              - 127.0.0.1
+          brokers:
+            - broker: 0
+              nodePort: 32101
+              advertisedHost: 127.0.0.1
+    authorization:
+      type: simple                   # ACLs de Kafka, gestionadas con KafkaUser
+      superUsers:
+        - CN=lab-admin               # usuario de administración del laboratorio (toolbox)
+    config:
+      # Un solo broker: todos los factores de replicación a 1.
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
+      default.replication.factor: 1
+      min.insync.replicas: 1
+      # Como en el caso de partida, nadie crea topics "por accidente" al producir o consumir.
+      auto.create.topics.enable: false
+  entityOperator:
+    # Topic Operator: gestiona KafkaTopic CRs. User Operator: gestiona KafkaUser CRs.
+    topicOperator:
+      resources:
+        requests: { memory: 256Mi, cpu: 50m }
+        limits:   { memory: 384Mi, cpu: 500m }
+    userOperator:
+      resources:
+        requests: { memory: 256Mi, cpu: 50m }
+        limits:   { memory: 384Mi, cpu: 500m }

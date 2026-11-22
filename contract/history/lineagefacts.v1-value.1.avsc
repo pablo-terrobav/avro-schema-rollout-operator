@@ -1,0 +1,307 @@
+{
+  "type": "record",
+  "name": "LineageFact",
+  "fields": [
+    {
+      "name": "header",
+      "type": {
+        "type": "record",
+        "name": "EventHeader",
+        "fields": [
+          {
+            "name": "eventId",
+            "type": "string",
+            "doc": "UUIDv5 determinista: cluster, tipo, subject, quién, y cuántas veces cambió antes esa relación."
+          },
+          {
+            "name": "eventType",
+            "type": {
+              "type": "enum",
+              "name": "LineageFactType",
+              "symbols": [
+                "UNKNOWN",
+                "CONSUMER_GROUP_ATTACHED",
+                "CONSUMER_GROUP_DETACHED",
+                "PRODUCER_EVIDENCE_OBSERVED",
+                "PRODUCER_EVIDENCE_WITHDRAWN"
+              ],
+              "default": "UNKNOWN"
+            }
+          },
+          {
+            "name": "occurredAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            },
+            "doc": "Momento de la foto de metadata en la que se vio el cambio (no hay marca de tiempo propia del cambio en Kafka)."
+          },
+          {
+            "name": "observedAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            }
+          },
+          {
+            "name": "source",
+            "type": {
+              "type": "record",
+              "name": "EventSource",
+              "fields": [
+                {
+                  "name": "component",
+                  "type": "string"
+                },
+                {
+                  "name": "instance",
+                  "type": "string"
+                },
+                {
+                  "name": "version",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          {
+            "name": "sourcePosition",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "correlationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "causationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "subjectRef",
+      "type": {
+        "type": "record",
+        "name": "SubjectRef",
+        "fields": [
+          {
+            "name": "cluster",
+            "type": "string"
+          },
+          {
+            "name": "domain",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "subject",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "majorVersion",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "subjectName",
+      "type": "string",
+      "doc": "Subject al que se normaliza el topic de tenant: <cluster>.<dominio>.<subject>.<versión>-value. Un group que lee varios subjects genera un hecho por subject."
+    },
+    {
+      "name": "consumerGroupAttached",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "ConsumerGroupAttached",
+          "fields": [
+            {
+              "name": "group",
+              "type": "string"
+            },
+            {
+              "name": "tenants",
+              "type": {
+                "type": "array",
+                "items": "string"
+              },
+              "default": []
+            },
+            {
+              "name": "via",
+              "type": {
+                "type": "enum",
+                "name": "AttachVia",
+                "symbols": [
+                  "UNKNOWN",
+                  "ASSIGNMENT",
+                  "COMMITTED_OFFSETS"
+                ],
+                "default": "UNKNOWN"
+              },
+              "doc": "ASSIGNMENT: el group tiene miembros con partitions asignadas (consume ahora). COMMITTED_OFFSETS: sin miembros pero con offsets (dormido; solo dentro de offsets.retention.minutes)."
+            },
+            {
+              "name": "groupState",
+              "type": "string"
+            },
+            {
+              "name": "confidence",
+              "type": "double"
+            },
+            {
+              "name": "evidence",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "Evidence",
+                  "fields": [
+                    {
+                      "name": "method",
+                      "type": "string"
+                    },
+                    {
+                      "name": "detail",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "default": []
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Upsert: se emite al aparecer la relación grupo-subject y cada vez que cambian sus tenants o su vía."
+    },
+    {
+      "name": "consumerGroupDetached",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "ConsumerGroupDetached",
+          "fields": [
+            {
+              "name": "group",
+              "type": "string"
+            },
+            {
+              "name": "reason",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "producerEvidenceObserved",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "ProducerEvidenceObserved",
+          "fields": [
+            {
+              "name": "identity",
+              "type": "string",
+              "doc": "Principal (ACL) o producerId opaco (DESCRIBE_PRODUCERS)."
+            },
+            {
+              "name": "tenants",
+              "type": {
+                "type": "array",
+                "items": "string"
+              },
+              "default": []
+            },
+            {
+              "name": "method",
+              "type": {
+                "type": "enum",
+                "name": "EvidenceMethod",
+                "symbols": [
+                  "UNKNOWN",
+                  "ACL",
+                  "DESCRIBE_PRODUCERS"
+                ],
+                "default": "UNKNOWN"
+              }
+            },
+            {
+              "name": "confidence",
+              "type": "double",
+              "doc": "ACL = productor POTENCIAL (puede escribir). DESCRIBE_PRODUCERS = escritura REAL pero sin identidad."
+            },
+            {
+              "name": "evidence",
+              "type": {
+                "type": "array",
+                "items": "Evidence"
+              },
+              "default": []
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "producerEvidenceWithdrawn",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "ProducerEvidenceWithdrawn",
+          "fields": [
+            {
+              "name": "identity",
+              "type": "string"
+            },
+            {
+              "name": "method",
+              "type": "EvidenceMethod"
+            },
+            {
+              "name": "reason",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "La evidencia dejó de existir (ACL retirada, producerId caducado). Añadido al catálogo de docs/04."
+    }
+  ],
+  "doc": "Hecho de lineage (docs/04 §7, familia lineagefacts): quién consume y quién produce cada contrato, con nivel de confianza y evidencias. Es OBSERVACIÓN de metadata nativa de Kafka (AdminClient), no certeza: los consumidores con assign() manual y sin commits son invisibles y no se sabe qué versión del esquema lee cada uno (docs/01 §2.1). Sobre con ranuras opcionales; FORWARD_TRANSITIVE.",
+  "namespace": "platform.schemaecosystem.v1.lineagefacts"
+}

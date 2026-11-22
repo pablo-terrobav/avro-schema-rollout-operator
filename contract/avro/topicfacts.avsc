@@ -1,0 +1,310 @@
+{
+  "type": "record",
+  "name": "TopicFact",
+  "namespace": "platform.schemaecosystem.v1.topicfacts",
+  "doc": "Hecho sobre el ciclo de vida de un tenant topic (docs/04 §7, familia topicfacts). Observado con AdminClient: createdBy/deletedBy son null mientras no haya un operador que lo informe. Sobre con ranuras opcionales; FORWARD_TRANSITIVE.",
+  "fields": [
+    {
+      "name": "header",
+      "type": {
+        "type": "record",
+        "name": "EventHeader",
+        "fields": [
+          {
+            "name": "eventId",
+            "type": "string",
+            "doc": "UUIDv5 determinista de <cluster>/topic/<tipo>/<topic>/<seq>."
+          },
+          {
+            "name": "eventType",
+            "type": {
+              "type": "enum",
+              "name": "TopicFactType",
+              "symbols": [
+                "UNKNOWN",
+                "TOPIC_CREATED",
+                "TOPIC_DELETED",
+                "TOPIC_CONFIG_CHANGED",
+                "TOPIC_PARTITIONS_INCREASED"
+              ],
+              "default": "UNKNOWN"
+            }
+          },
+          {
+            "name": "occurredAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            },
+            "doc": "Momento de la foto de metadata en la que se vio el cambio (no hay marca de tiempo propia del cambio en Kafka)."
+          },
+          {
+            "name": "observedAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            }
+          },
+          {
+            "name": "source",
+            "type": {
+              "type": "record",
+              "name": "EventSource",
+              "fields": [
+                {
+                  "name": "component",
+                  "type": "string"
+                },
+                {
+                  "name": "instance",
+                  "type": "string"
+                },
+                {
+                  "name": "version",
+                  "type": "string"
+                }
+              ]
+            },
+            "doc": "No se usa: el poller observa metadata, no un log."
+          },
+          {
+            "name": "sourcePosition",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "correlationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "causationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "subjectRef",
+      "type": {
+        "type": "record",
+        "name": "SubjectRef",
+        "fields": [
+          {
+            "name": "cluster",
+            "type": "string"
+          },
+          {
+            "name": "domain",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "subject",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "majorVersion",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "subjectName",
+      "type": "string",
+      "doc": "Nombre del subject al que pertenece el tenant topic (<c>.<dominio>.<subject>.<vN>-value)."
+    },
+    {
+      "name": "topic",
+      "type": "string"
+    },
+    {
+      "name": "topicCreated",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "TopicCreated",
+          "fields": [
+            {
+              "name": "tenant",
+              "type": "string"
+            },
+            {
+              "name": "partitions",
+              "type": "int"
+            },
+            {
+              "name": "replicationFactor",
+              "type": "int"
+            },
+            {
+              "name": "configs",
+              "type": {
+                "type": "map",
+                "values": "string"
+              },
+              "default": {},
+              "doc": "Configuración propia del topic (no la heredada por defecto) al verlo."
+            },
+            {
+              "name": "createdBy",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null
+            },
+            {
+              "name": "via",
+              "type": {
+                "type": "enum",
+                "name": "TopicVia",
+                "symbols": [
+                  "UNKNOWN",
+                  "OPERATOR",
+                  "ADMIN_POLL"
+                ],
+                "default": "UNKNOWN"
+              }
+            },
+            {
+              "name": "baseline",
+              "type": "boolean",
+              "default": false,
+              "doc": "true si el topic ya existía en la primera foto: el momento real de creación se desconoce."
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Un tenant topic aparece."
+    },
+    {
+      "name": "topicDeleted",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "TopicDeleted",
+          "fields": [
+            {
+              "name": "tenant",
+              "type": "string"
+            },
+            {
+              "name": "deletedBy",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null
+            },
+            {
+              "name": "via",
+              "type": "TopicVia"
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Un tenant topic desaparece."
+    },
+    {
+      "name": "topicConfigChanged",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "TopicConfigChanged",
+          "fields": [
+            {
+              "name": "tenant",
+              "type": "string"
+            },
+            {
+              "name": "changes",
+              "type": {
+                "type": "map",
+                "values": {
+                  "type": "record",
+                  "name": "ConfigChange",
+                  "fields": [
+                    {
+                      "name": "from",
+                      "type": [
+                        "null",
+                        "string"
+                      ],
+                      "default": null
+                    },
+                    {
+                      "name": "to",
+                      "type": [
+                        "null",
+                        "string"
+                      ],
+                      "default": null
+                    }
+                  ]
+                }
+              },
+              "default": {},
+              "doc": "clave -> {from, to}; null = sin valor propio (el del cluster)."
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Cambió la configuración propia del topic (p. ej. retention.ms: afecta a cuánto vive el wire)."
+    },
+    {
+      "name": "topicPartitionsIncreased",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "TopicPartitionsIncreased",
+          "fields": [
+            {
+              "name": "tenant",
+              "type": "string"
+            },
+            {
+              "name": "from",
+              "type": "int"
+            },
+            {
+              "name": "to",
+              "type": "int"
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Se añadieron particiones."
+    }
+  ]
+}

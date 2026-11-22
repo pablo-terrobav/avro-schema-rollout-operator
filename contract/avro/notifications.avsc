@@ -1,0 +1,314 @@
+{
+  "type": "record",
+  "name": "NotificationEvent",
+  "fields": [
+    {
+      "name": "header",
+      "type": {
+        "type": "record",
+        "name": "EventHeader",
+        "fields": [
+          {
+            "name": "eventId",
+            "type": "string",
+            "doc": "UUIDv5 determinista: notificationId + tipo (+ intento)."
+          },
+          {
+            "name": "eventType",
+            "type": {
+              "type": "enum",
+              "name": "NotificationEventType",
+              "symbols": [
+                "UNKNOWN",
+                "NOTIFICATION_REQUESTED",
+                "NOTIFICATION_RENDERED",
+                "NOTIFICATION_DELIVERED",
+                "NOTIFICATION_FAILED"
+              ],
+              "default": "UNKNOWN"
+            }
+          },
+          {
+            "name": "occurredAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            }
+          },
+          {
+            "name": "observedAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            }
+          },
+          {
+            "name": "source",
+            "type": {
+              "type": "record",
+              "name": "EventSource",
+              "fields": [
+                {
+                  "name": "component",
+                  "type": "string"
+                },
+                {
+                  "name": "instance",
+                  "type": "string"
+                },
+                {
+                  "name": "version",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          {
+            "name": "sourcePosition",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "correlationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null,
+            "doc": "rolloutId."
+          },
+          {
+            "name": "causationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null,
+            "doc": "eventId del evento de rollout que originó la notificación."
+          }
+        ]
+      }
+    },
+    {
+      "name": "notificationId",
+      "type": "string",
+      "doc": "UUIDv5 de cluster/rollout/evento causante/destinatario/plantilla. Clave de idempotencia."
+    },
+    {
+      "name": "rolloutId",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null,
+      "doc": "Clave Kafka."
+    },
+    {
+      "name": "subjectRef",
+      "type": {
+        "type": "record",
+        "name": "SubjectRef",
+        "fields": [
+          {
+            "name": "cluster",
+            "type": "string"
+          },
+          {
+            "name": "domain",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "subject",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "majorVersion",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "subjectName",
+      "type": "string"
+    },
+    {
+      "name": "notificationRequested",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "NotificationRequested",
+          "fields": [
+            {
+              "name": "recipient",
+              "type": "string",
+              "doc": "Destinatario LÓGICO (equipo o consumer group), nunca un email: la resolución al canal es cosa del notificador."
+            },
+            {
+              "name": "recipientKind",
+              "type": {
+                "type": "enum",
+                "name": "RecipientKind",
+                "symbols": [
+                  "UNKNOWN",
+                  "OWNER",
+                  "PARTICIPANT",
+                  "GOVERNANCE"
+                ],
+                "default": "UNKNOWN"
+              }
+            },
+            {
+              "name": "template",
+              "type": "string",
+              "doc": "p. ej. ANNOUNCED, PROGRESS, READY, OVERDUE, REMINDER..."
+            },
+            {
+              "name": "channel",
+              "type": "string"
+            },
+            {
+              "name": "params",
+              "type": {
+                "type": "map",
+                "values": "string"
+              },
+              "default": {},
+              "doc": "Todo lo que necesita una plantilla (o un agente) para redactar: la notificación se puede volver a renderizar."
+            },
+            {
+              "name": "causedByEventId",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Qué se pidió notificar."
+    },
+    {
+      "name": "notificationRendered",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "NotificationRendered",
+          "fields": [
+            {
+              "name": "renderedBy",
+              "type": {
+                "type": "enum",
+                "name": "RenderedBy",
+                "symbols": [
+                  "UNKNOWN",
+                  "TEMPLATE",
+                  "AGENT"
+                ],
+                "default": "UNKNOWN"
+              }
+            },
+            {
+              "name": "templateVersion",
+              "type": "string"
+            },
+            {
+              "name": "title",
+              "type": "string"
+            },
+            {
+              "name": "text",
+              "type": "string",
+              "doc": "Texto final: lo que se entregó es auditable."
+            },
+            {
+              "name": "agentModel",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null
+            },
+            {
+              "name": "promptVersion",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "Quién redactó y qué dijo."
+    },
+    {
+      "name": "notificationDelivered",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "NotificationDelivered",
+          "fields": [
+            {
+              "name": "channel",
+              "type": "string"
+            },
+            {
+              "name": "attempt",
+              "type": "int"
+            },
+            {
+              "name": "destination",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "notificationFailed",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "NotificationFailed",
+          "fields": [
+            {
+              "name": "channel",
+              "type": "string"
+            },
+            {
+              "name": "attempt",
+              "type": "int"
+            },
+            {
+              "name": "error",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "default": null
+    }
+  ],
+  "doc": "Comunicación de la capa de coordinación (docs/04 §7, familia notifications): qué se pidió notificar, cómo se redactó y si se entregó. Sobre con ranuras opcionales: exactamente una no nula, la de header.eventType. FORWARD_TRANSITIVE.",
+  "namespace": "platform.schemaecosystem.v1.notifications"
+}

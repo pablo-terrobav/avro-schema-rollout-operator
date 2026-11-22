@@ -1,0 +1,19 @@
+# La plataforma de bss, pedida al operador (fase 4b): genera lo que en la 4a era infra/platform/bss.
+apiVersion: avrorollout.pablo-terrobav.github.io/v1alpha1
+kind: SchemaGovernance
+metadata:
+  name: bss
+  namespace: bss
+spec:
+  cluster: bss
+  kafkaRef: bss
+  schemaRegistryUrl: http://schema-registry.bss.svc:8081
+  image: avro-schema-rollout:dev
+  settings:
+    # Tiempos cortos, como en Docker Compose: las demostraciones corren igual
+    loop.seconds: "2"
+    rollout.minNoticeBusinessDays: "0"
+    rollout.monitoringSeconds: "20"
+    rollout.lagThreshold: "5"
+    notify.outbox: /outbox
+    notify.assessmentWindowSeconds: "20"

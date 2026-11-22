@@ -1,0 +1,16 @@
+# Notificaciones del cluster cdr (familia notifications, docs/diario/04 §2). A diferencia de hechos y rollouts,
+# son comunicación efímera: retención de 90 días (docs/diario/04 §2). Clave = rolloutId.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: cdr.platform.notifications.v1
+  namespace: cdr
+  labels:
+    strimzi.io/cluster: cdr
+spec:
+  partitions: 3
+  replicas: 1
+  config:
+    retention.ms: 7776000000   # 90 días
+    cleanup.policy: delete
+    min.insync.replicas: 1

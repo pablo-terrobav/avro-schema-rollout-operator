@@ -1,0 +1,25 @@
+# Namespaces del laboratorio.
+# - strimzi: Cluster Operator de Strimzi.
+# - bss / cdr: un cluster de Kafka (+ su Schema Registry) por namespace, imitando los clusters del caso de partida (hipotético).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: strimzi
+  labels:
+    lab: avro-schema-rollout
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bss
+  labels:
+    lab: avro-schema-rollout
+    kafka-cluster: bss
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cdr
+  labels:
+    lab: avro-schema-rollout
+    kafka-cluster: cdr

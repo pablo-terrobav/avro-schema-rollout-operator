@@ -1,0 +1,207 @@
+# Usuarios del cluster "bss" (Fase 2). El User Operator crea, por cada KafkaUser con
+# authentication tls, un Secret con el mismo nombre que contiene su certificado de cliente
+# firmado por la "clients CA" del cluster: user.crt, user.key, user.p12, user.password, ca.crt.
+# El principal en Kafka es "CN=<nombre>".
+
+# Administrador del laboratorio: superUser en el CR Kafka. Lo usa el pod toolbox.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: lab-admin
+  namespace: bss
+  labels:
+    strimzi.io/cluster: bss
+spec:
+  authentication:
+    type: tls
+---
+# Schema Registry: lee y escribe _schemas y usa un consumer group para elegir líder.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: schema-registry
+  namespace: bss
+  labels:
+    strimzi.io/cluster: bss
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: _schemas, patternType: literal }
+        operations: [Create, Describe, DescribeConfigs, Read, Write]
+      - resource: { type: group, name: schema-registry, patternType: prefix }
+        operations: [Describe, Read]
+      - resource: { type: cluster }
+        operations: [Describe]
+---
+# Watcher: mínimo privilegio.
+#  - Fase 2: solo lee _schemas (con assign(), sin consumer group: no necesita ACL de group).
+#  - Fase 3 (D-37): lee y escribe sus topics de hechos (prefijo bss.platform.). Read hace falta
+#    porque el checkpoint se reconstruye leyendo el propio topic de hechos (D-38).
+#    No hay Create: los topics los crea el Topic Operator a partir de KafkaTopic (D-36).
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: avro-watcher
+  namespace: bss
+  labels:
+    strimzi.io/cluster: bss
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: _schemas, patternType: literal }
+        operations: [Describe, Read]
+      - resource: { type: topic, name: bss.platform., patternType: prefix }
+        operations: [Describe, DescribeConfigs, Read, Write]
+---
+# Motor de evaluación (D-80): identidad propia, no la del Watcher. Solo lee hechos y lee/escribe
+# evaluaciones; no toca _schemas. Sin Create: los topics los crea el Topic Operator.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: avro-assessor
+  namespace: bss
+  labels:
+    strimzi.io/cluster: bss
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: bss.platform.schemafacts.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read]
+      - resource: { type: topic, name: bss.platform.assessments.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read, Write]
+      - resource: { type: topic, name: bss.platform.rolloutevents.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read]   # D-117: saber si un cambio BACKWARD está cubierto por un rollout
+      - resource: { type: topic, name: bss.platform.lineagefacts.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read]   # juicios sobre el wire (PREMATURE_SCHEMA_USE, SUBJECT_FLOOR_CHANGED)
+      - resource: { type: topic, name: bss.platform.topicfacts.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read]   # juicios sobre el ciclo de vida de los topics
+---
+# Coordinador de rollouts (D-96): identidad propia. Lee hechos (esquemas para verificar acks) y
+# evaluaciones (anuncios) y lee/escribe sus eventos de rollout. No toca _schemas ni escribe hechos.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: avro-coordinator
+  namespace: bss
+  labels:
+    strimzi.io/cluster: bss
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: bss.platform.schemafacts.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read]
+      - resource: { type: topic, name: bss.platform.assessments.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read]
+      - resource: { type: topic, name: bss.platform.rolloutevents.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read, Write]
+      - resource: { type: topic, name: bss.platform.lineagefacts.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read]   # participantes calculados con el lineage
+      - resource: { type: topic, name: bss., patternType: prefix }
+        operations: [Describe]            # lag de los participantes en la monitorización (sin leer datos)
+      - resource: { type: group, name: "*", patternType: literal }
+        operations: [Describe]
+---
+# Notificador (D-111): identidad propia. Lee los eventos de rollout y lee/escribe sus notificaciones.
+# No ve hechos; desde D-160 lee también las evaluaciones (avisos de juicios sin rollout). Lo demás viaja en los eventos de rollout.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: avro-notifier
+  namespace: bss
+  labels:
+    strimzi.io/cluster: bss
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: bss.platform.rolloutevents.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read]
+      - resource: { type: topic, name: bss.platform.assessments.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read]   # D-160: avisos de juicios sin rollout
+      - resource: { type: topic, name: bss.platform.notifications.v1, patternType: literal }
+        operations: [Describe, DescribeConfigs, Read, Write]
+---
+# Aplicaciones de ejemplo (D-123): principals POR APLICACIÓN, que es lo que hace útiles las ACLs como fuente de
+# lineage de productores (docs/diario/01 §2.2). Solo los ACL cuentan: en el lab los datos los mueve el toolbox.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: app-sales-producer
+  namespace: bss
+  labels: { strimzi.io/cluster: bss }
+spec:
+  authentication: { type: tls }
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: bss.sales., patternType: prefix }
+        operations: [Describe, Write]
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: app-customers-producer
+  namespace: bss
+  labels: { strimzi.io/cluster: bss }
+spec:
+  authentication: { type: tls }
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: bss.customers.accountcreated.v1.nimbus, patternType: literal }
+        operations: [Describe, Write]
+---
+# Lineage (D-124): solo lee metadata. Read sobre los topics de negocio hace falta SOLO para describeProducers
+# (KIP-664) y da acceso a los datos: es un privilegio alto; se puede desactivar con -Dlineage.describeProducers=false.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: avro-lineage
+  namespace: bss
+  labels: { strimzi.io/cluster: bss }
+spec:
+  authentication: { type: tls }
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: bss., patternType: prefix }
+        operations: [Describe, DescribeConfigs, Read]
+      - resource: { type: group, name: "*", patternType: literal }
+        operations: [Describe]
+      - resource: { type: cluster }
+        operations: [Describe]
+      - resource: { type: topic, name: bss.platform.lineagefacts.v1, patternType: literal }
+        operations: [Write]
+---
+# Poller de topics (opción D): solo metadata. Sin Read sobre datos (a diferencia de avro-lineage).
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: avro-topics
+  namespace: bss
+  labels: { strimzi.io/cluster: bss }
+spec:
+  authentication: { type: tls }
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: bss., patternType: prefix }
+        operations: [Describe, DescribeConfigs]
+      - resource: { type: cluster }
+        operations: [Describe]
+      - resource: { type: topic, name: bss.platform.topicfacts.v1, patternType: literal }
+        operations: [Write, Read]
