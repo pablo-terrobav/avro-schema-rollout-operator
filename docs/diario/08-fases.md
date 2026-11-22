@@ -20,6 +20,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 3 | Modo Docker Compose y demostraciones autoverificables | ✅ Hecha (2026-11-21) |
 | 4 | Lab de Strimzi portable y operador de Kubernetes (4a: lab y plataforma dentro del cluster; 4b: operador) | ✅ Completada (2026-11-21) |
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
+| 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -1375,3 +1376,79 @@ sin subir nada.
 
 **Fase 5 hecha.** Quedan fuera, para después: el chart de Helm, la primera ejecución real del CI (al subir el
 repositorio) y borrar el perfil de Colima `strimzi-lab`.
+
+## Fase 6: chart de Helm para el operador (✅ 2026-11-23)
+
+### 6.1 Objetivo
+
+Instalar el operador con Helm, como cualquier operador de Kubernetes, en lugar de con un YAML y `kubectl`. Es la
+decisión 7 de §5.9 ("más adelante").
+
+### 6.2 Punto de partida
+
+`make rollout-operator` hace tres cosas: aplica los CRD que imprime el jar (`avro-rollout crds`), aplica
+`infra/operator/operator.yaml` (namespace, `ServiceAccount`, `ClusterRole` y su enlace, `Deployment`) y reinicia el
+operador. El operador corre como root, vigila todos los namespaces y usa la imagen `avro-schema-rollout:dev`, cargada
+en kind (no hay ninguna publicada).
+
+### 6.3 El chart
+
+`charts/avro-schema-rollout-operator/`:
+
+| Pieza | Qué es | En `values.yaml` |
+|---|---|---|
+| `crds/` | Los cuatro CRD, copiados del build (`make chart-crds`) | — |
+| `ServiceAccount`, `ClusterRole`, `ClusterRoleBinding` | Los permisos de hoy, mínimos | Nombre de la cuenta |
+| `Deployment` | Una réplica, `Recreate`, modo `operator` | Imagen, `imagePullSecrets`, `resources`, `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `securityContext` |
+
+**Fuera:** el namespace (el de la instalación: `-n avro-rollout-system --create-namespace`) y los `SchemaGovernance`
+(configuración de cada cluster de Kafka, del equipo de plataforma). **Queda para después:** publicar la imagen y el
+chart (al subir el repositorio) y restringir el operador a unos namespaces (exige código).
+
+### 6.4 Decisiones (2026-11-23)
+
+| # | Decisión | Respuesta |
+|---|---|---|
+| 1 | Dónde van los CRD | En `crds/`: la convención de Helm y la de Strimzi. Helm los instala la primera vez y **nunca los borra** (borrar un CRD borra todos sus recursos: los rollouts). No los actualiza en un `upgrade`: cuando cambien, `kubectl apply --server-side -f crds/`, y así lo dice el README del chart. Se generan del código; el CI comprueba que coinciden |
+| 2 | `infra/operator/operator.yaml` | Se retira: el chart es la única forma de instalar el operador, y `make rollout-operator` lo usa. El trabajo `kind` del CI lo prueba cada semana |
+| 3 | El pod | `securityContext` estricto en el chart, sin tocar la imagen: usuario sin privilegios, raíz de solo lectura (`/tmp` y `/work` en memoria), sin capacidades, seccomp `RuntimeDefault`. Los procesos de la plataforma, como están |
+| 4 | Pruebas | Un trabajo `chart` en el CI en cada push (`helm lint`, `helm template`); la coincidencia de los CRD, en el trabajo `build` (que ya tiene el jar); la instalación real, en `kind` cada semana y ahora en local |
+
+### 6.5 Lo hecho y cómo se ha probado
+
+**Ficheros:**
+- `charts/avro-schema-rollout-operator/`: `Chart.yaml` (versión 0.1.0, `appVersion` 0.4.0), `values.yaml`,
+  `crds/`, `templates/` (helpers, `ServiceAccount`, RBAC, `Deployment`, `NOTES.txt`) y un README con la tabla de
+  valores.
+- `make/operator.mk`: `rollout-operator` aplica los CRD con `kubectl apply --server-side` y luego hace
+  `helm upgrade --install --wait`. Después reinicia el `Deployment`, porque la etiqueta `:dev` no cambia aunque la
+  imagen sí. Objetivos nuevos: `rollout-operator-uninstall`, `chart-crds`, `chart-crds-check` y `chart-lint`.
+- Retirado `infra/operator/operator.yaml`. En `infra/operator/` queda `governance-bss.yaml`, que es un ejemplo de
+  `SchemaGovernance` y no parte de la instalación.
+- El CI: un trabajo `chart` (helm v3.19.0, fijado por suma; ejecuta `make chart-lint`) y un paso
+  `make chart-crds-check` en `build`, tras `make it`, que ya ha generado el jar.
+- La documentación: guía 03 (una sección de instalación nueva; ya no dice «sin chart de Helm»), guía 05, README,
+  README.en y `docs/README.md`.
+
+**Pruebas en local:**
+
+| Prueba | Resultado |
+|---|---|
+| `make chart-lint` | `helm lint --strict` sin errores (solo el aviso informativo de que falta un icono) y `helm template` |
+| `make chart-crds-check` | Pasa con los CRD regenerados y falla (sale con 2) al alterar uno |
+| `actionlint` | Sin avisos |
+| La imagen con las restricciones del chart (`docker run --user 10001 --read-only --cap-drop ALL`) | Arranca e imprime los CRD |
+| `make rollout-operator` en kind | Revisión 1. El pod corre como `uid=10001`, con `CapEff` a 0 y la raíz en solo lectura, y escribe en `/work`. `SchemaGovernance` `bss`: `Ready 6/6` |
+| `make lab-demo-k8s` | 6/6 en 6:20 |
+| Volver a instalar | Revisión 2, `deployed` |
+| `make rollout-operator-uninstall` | Se quedan los cuatro CRD y la plataforma de `bss` (`Ready 6/6`). Desaparecen el `Deployment`, la `ServiceAccount` y el `ClusterRole`. Reinstalar vuelve a recoger el `SchemaGovernance` |
+| Comprobadores de enlaces y de privacidad | Sin enlaces rotos; 264 ficheros sin coincidencias |
+
+**Encontrado:**
+- **Helm no adopta lo que instaló `kubectl`.** En un lab que ya tenía el operador del YAML antiguo, hay que borrar
+  antes el `Deployment`, la `ServiceAccount`, el `ClusterRole` y el `ClusterRoleBinding` (el namespace puede quedarse).
+  Se hizo a mano una vez. En un lab nuevo, y en el CI, no pasa.
+- **El `Error` del `SchemaGovernance` al arrancar el lab es transitorio:** los pods de la plataforma aún no estaban
+  listos. Con el operador nuevo, `Ready` en segundos.
+- **Pendiente para cuando se suba el repositorio:** publicar la imagen y el chart (por ejemplo, en GitHub Container
+  Registry, como OCI) y la primera ejecución real del trabajo `chart`.

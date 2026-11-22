@@ -213,8 +213,30 @@ spec:
 - **No comprueba que el namespace de un ack sea el del consumer group** que dice confirmar.
 - **El `status` se refresca cada pocos segundos** reconciliando los recursos abiertos, sin una fuente de eventos de
   Kafka propia. Basta para unos cuantos rollouts; con muchos, haría falta.
-- **Sin chart de Helm ni *admission webhook*** todavía. La instalación es `infra/operator/operator.yaml` (namespace
-  `avro-rollout-system`, `ServiceAccount`, `ClusterRole` y `Deployment`) más los CRD del jar: `make rollout-operator`.
+- **Sin *admission webhook*** todavía: un recurso mal formado se rechaza al reconciliarlo (`INVALID`), no al crearlo.
+
+## Instalación: el chart de Helm
+
+El operador se instala con su chart, [`charts/avro-schema-rollout-operator`](../../charts/avro-schema-rollout-operator/)
+(en el lab, `make rollout-operator`):
+
+```bash
+kubectl apply --server-side -f charts/avro-schema-rollout-operator/crds/
+helm upgrade --install avro-rollout-operator charts/avro-schema-rollout-operator \
+  --namespace avro-rollout-system --create-namespace
+```
+
+- **Los CRD** están en `crds/` y se generan desde las clases Java (`make build chart-crds`; el CI falla si no
+  coinciden). Helm los instala la primera vez, pero **nunca los actualiza ni los borra**: borrar un CRD borraría todos
+  los rollouts. Por eso, en cada actualización, el `kubectl apply` de arriba.
+- **Lo que instala:** `ServiceAccount`, `ClusterRole` con su enlace (es de cluster porque vigila todos los namespaces)
+  y un `Deployment` de una réplica, en el namespace de la instalación.
+- **El pod** corre sin root, con la raíz de solo lectura (`/tmp` y `/work` en memoria), sin capacidades y con seccomp
+  `RuntimeDefault`. Se puede cambiar en `podSecurityContext` y `securityContext`.
+- **La imagen** es `avro-schema-rollout:dev` por defecto: no hay ninguna publicada, y el lab la construye y la carga
+  en kind. Para otra, `--set image.repository=… --set image.tag=…`.
+- **Lo que no instala:** los `SchemaGovernance`, uno por cluster de Kafka, como
+  [`infra/operator/governance-bss.yaml`](../../infra/operator/governance-bss.yaml).
 
 ---
 

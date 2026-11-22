@@ -1,0 +1,50 @@
+# Valores del chart del operador (docs/diario/08, fase 6).
+
+# La imagen: la misma para el operador y para los seis procesos de la plataforma (estos la toman del spec.image de
+# cada SchemaGovernance). Todavía no hay ninguna publicada: en el lab se construye y se carga en kind
+# (make rollout-operator), y por eso el valor por defecto es la etiqueta local "dev".
+image:
+  repository: avro-schema-rollout
+  tag: dev
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Nombre de los recursos. Por defecto, el de la release.
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  # Vacío: el nombre completo de la release
+  name: ""
+  annotations: {}
+
+# El operador guarda en memoria del pod (/work) los certificados que lee de los Secret de Strimzi
+resources:
+  requests:
+    cpu: 50m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+# Sin root, raíz de solo lectura (/tmp y /work son volúmenes en memoria) y sin capacidades. La imagen funciona con
+# cualquier usuario: solo lee el jar y los contratos, y escribe en /work.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

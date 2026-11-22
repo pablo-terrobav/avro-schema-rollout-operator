@@ -23,7 +23,7 @@ ci-diagnostics: ## Vuelca en ci-diagnostics/ el estado y los logs de Compose y d
 	  $(KUBECTL) get events -A --sort-by=.lastTimestamp > $(DIAG)/lab-events.txt 2>&1 || true; \
 	  $(KUBECTL) get kafka,kafkanodepool,kafkauser,kafkatopic -A > $(DIAG)/lab-strimzi.txt 2>&1 || true; \
 	  $(KUBECTL) get sgov,srol,sack,swaiv -A -o yaml > $(DIAG)/lab-resources.yaml 2>&1 || true; \
-	  $(KUBECTL) logs -n avro-rollout-system deploy/avro-rollout-operator --tail=-1 --timestamps \
+	  $(KUBECTL) logs -n $(OP_NS) deploy/$(OP_RELEASE) --tail=-1 --timestamps \
 	    > $(DIAG)/lab-operator.log 2>&1 || true; \
 	  for ns in $$($(KUBECTL) get sgov -A -o jsonpath='{.items[*].metadata.namespace}' 2>/dev/null); do \
 	    $(KUBECTL) logs -n $$ns -l app.kubernetes.io/part-of=schema-platform --tail=-1 --timestamps --prefix \

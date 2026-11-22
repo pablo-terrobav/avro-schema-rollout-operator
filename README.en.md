@@ -78,9 +78,11 @@ It has been tested with Strimzi 0.47, Kafka 4.0 and Confluent Schema Registry 7.
 
 CI runs on GitHub Actions: the tests and the Compose demos on every change, and the operator demos on kind every week.
 
+The operator is installed with a Helm chart ([`charts/`](charts/avro-schema-rollout-operator/)).
+
 Still to do:
-- a Helm chart for the operator
 - real notification channels (today they are written to local files)
+- publishing the image and the chart
 
 ## License
 

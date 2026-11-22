@@ -1,0 +1,10 @@
+apiVersion: v2
+name: avro-schema-rollout-operator
+description: >-
+  Operador de Kubernetes para coordinar cambios BACKWARD de esquemas Avro en Kafka (Strimzi) bajo una política FORWARD:
+  SchemaGovernance, SchemaRollout, SchemaRolloutAck y SchemaRolloutWaiver.
+type: application
+version: 0.1.0
+appVersion: "0.4.0"
+kubeVersion: ">=1.27.0-0"
+keywords: [kafka, strimzi, avro, schema-registry, operator]

@@ -1,7 +1,9 @@
 # CI (docs/diario/08 §5.16). Cada trabajo llama a objetivos de make, los mismos que en local: lo que falle aquí se
 # reproduce en la máquina. En el runner no hay Colima, así que make usa el Docker del sistema (§5.12).
 #
-#   build    cada push a main y cada PR: unitarios e integración (Testcontainers)
+#   build    cada push a main y cada PR: unitarios e integración (Testcontainers) y que los CRD del chart son los
+#            del código
+#   chart    cada push a main y cada PR: helm lint y helm template del chart del operador (fase 6)
 #   compose  cada push a main y cada PR: las cinco demostraciones con Docker Compose
 #   kind     a mano y cada semana: Strimzi, el operador y las seis demostraciones con recursos
 #
@@ -40,6 +42,8 @@ jobs:
           cache: maven
       - name: make it
         run: make it
+      - name: make chart-crds-check
+        run: make chart-crds-check
       - name: Informes de los tests
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -50,6 +54,30 @@ jobs:
             **/target/failsafe-reports/
           if-no-files-found: ignore
           retention-days: 14
+
+  chart:
+    name: chart (helm lint y template)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HELM_VERSION: v3.19.0
+      HELM_SHA256: a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: helm (versión y suma fijas)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  helm.tgz" | sha256sum -c -
+          tar -xzf helm.tgz linux-amd64/helm
+          sudo install -m 0755 linux-amd64/helm /usr/local/bin/
+          helm version --short
+      - name: make chart-lint
+        run: make chart-lint
 
   compose:
     name: compose (demostraciones)

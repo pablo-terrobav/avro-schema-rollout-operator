@@ -1,0 +1,14 @@
+El operador está instalado en {{ .Release.Namespace }} ({{ include "aso.fullname" . }}).
+
+Siguiente paso: un SchemaGovernance por cada cluster de Kafka (en el namespace del Kafka de Strimzi). El operador
+despliega allí los seis procesos de la plataforma:
+
+  kubectl get schemagovernance -A
+
+Después, las órdenes son recursos: SchemaRollout (productor), SchemaRolloutAck (consumidores) y SchemaRolloutWaiver
+(gobierno). Ver docs/guia/03-recursos.md.
+
+Los CRD están en crds/: Helm los instala la primera vez, pero NO los actualiza en un upgrade ni los borra al
+desinstalar. Cuando cambien:
+
+  kubectl apply --server-side -f charts/avro-schema-rollout-operator/crds/

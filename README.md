@@ -163,10 +163,11 @@ diseño.
 
 - Los seis procesos, el operador y sus cuatro recursos, con 189 tests unitarios y 15 de integración.
 - Probado con Strimzi 0.47, Kafka 4.0 y Confluent Schema Registry 7.9.
-- CI con GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): los tests y las demostraciones de
-  Compose en cada cambio, y las del operador en kind cada semana. Los tres trabajos son objetivos de `make`.
-- Pendiente: un chart de Helm para instalar el operador y los canales de notificación reales (hoy, un buzón en
-  ficheros).
+- CI con GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): los tests, el chart y las
+  demostraciones de Compose en cada cambio, y las del operador en kind cada semana. Los cuatro trabajos son objetivos
+  de `make`.
+- El operador se instala con un chart de Helm ([`charts/`](charts/avro-schema-rollout-operator/)).
+- Pendiente: los canales de notificación reales (hoy, un buzón en ficheros) y publicar la imagen y el chart.
 
 ---
 

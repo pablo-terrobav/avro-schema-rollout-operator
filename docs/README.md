@@ -69,7 +69,8 @@ infra/
   strimzi/                   valores del chart del Cluster Operator
   clusters/<cluster>/        Kafka, KafkaUser con sus ACL, Schema Registry, toolbox y topics de cada cluster
   demo/<cluster>/            lo que usan las demostraciones en el lab: checker (solo lectura) y demo-client
-  operator/                  RBAC y Deployment del operador; governance-<cluster>.yaml
+  operator/                  governance-<cluster>.yaml: la plataforma de cada cluster, pedida al operador
+charts/                      el chart de Helm del operador: crds/ (generados del código), RBAC y Deployment
 experiments/                 los 18 experimentos, sus scripts, su configuración y sus objetivos de make
 scripts/new-cluster.sh       genera los manifiestos de un cluster nuevo a partir de bss
 Makefile, make/*.mk          todos los comandos, un fichero por ruta (make help)

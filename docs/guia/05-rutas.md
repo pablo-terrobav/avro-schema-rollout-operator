@@ -68,7 +68,7 @@ dar a Docker 8 GB.
 ```bash
 make lab-up operator        # el cluster de kind (schema-lab) y el Cluster Operator de Strimzi 0.47
 make cluster-all C=bss      # Kafka 4.0 (KRaft, un nodo), usuarios, Schema Registry, toolbox y topics
-make rollout-operator       # construye la imagen, la carga en kind e instala el operador (CRD, RBAC, Deployment)
+make rollout-operator       # construye la imagen, la carga en kind e instala el operador con su chart de Helm
 make governance C=bss       # aplica infra/operator/governance-bss.yaml: el operador despliega la plataforma
 make lab-demo-k8s           # seis demostraciones con recursos (~7 min); una sola: make lab-demo-k8s-2
 ```
@@ -137,7 +137,7 @@ make it             # además, los tests de integración (Testcontainers: Kafka 
 - **De extremo a extremo**: las demostraciones de las rutas 1 y 2.
 
 **El CI** ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) ejecuta lo mismo con los mismos objetivos:
-`make it` y `make demo-up demo` en cada push y cada PR, y la secuencia de la ruta 2 hasta `make lab-demo-k8s` a mano y
+`make it` (con `make chart-crds-check`), `make chart-lint` y `make demo-up demo` en cada push y cada PR, y la secuencia de la ruta 2 hasta `make lab-demo-k8s` a mano y
 cada semana. Si algo falla, `make ci-diagnostics` vuelca en `ci-diagnostics/` el estado y los logs de Compose y del
 lab (sin seguir los logs), y el CI lo guarda como artefacto. En local sirve igual cuando una demostración falla.
 
