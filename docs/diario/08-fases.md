@@ -21,6 +21,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 4 | Lab de Strimzi portable y operador de Kubernetes (4a: lab y plataforma dentro del cluster; 4b: operador) | ✅ Completada (2026-11-21) |
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
+| 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30), sin código |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -1452,3 +1453,97 @@ chart (al subir el repositorio) y restringir el operador a unos namespaces (exig
   listos. Con el operador nuevo, `Ready` en segundos.
 - **Pendiente para cuando se suba el repositorio:** publicar la imagen y el chart (por ejemplo, en GitHub Container
   Registry, como OCI) y la primera ejecución real del trabajo `chart`.
+
+---
+
+## Fase 7: avisos reales (🔍 diseño en debate)
+
+> Debatido entre el 2026-11-22 y el 2026-11-30 con un escenario recorrido paso a paso. **Todo es provisional:** se
+> revisará con los equipos que recibirían los avisos y con pruebas de verdad. No hay código. El plan está escrito con
+> una organización hipotética: unos diez dominios (equipos de trabajo) cuyo nombre aparece en los consumer groups, los
+> canales de chat y los proyectos de Jira.
+
+### 7.1 Objetivo
+
+Que los avisos lleguen a las personas por donde ya trabajan: **un chat** (Slack, con un bot) y **tickets de Jira**, en
+lugar del buzón de ficheros del laboratorio (`OutboxChannel`). El email se descarta, y no hay herramienta de guardia por
+ahora.
+
+### 7.2 Punto de partida
+
+- El ciclo de cada aviso (`REQUESTED → RENDERED → DELIVERED | FAILED` en el topic `notifications`, con ids
+  deterministas) y los planificadores (`NotificationPlanner`, `AssessmentNotificationPlanner`) ya existen.
+- La interfaz `Channel` tiene un solo método y una sola implementación, el buzón. Hasta 3 reintentos sin espera.
+- **El destinatario es un nombre lógico** (un consumer group, `owner-<dominio>`, `platform-governance`). Falta lo
+  difícil: **a quién corresponde** cada uno.
+- El texto del anuncio no explica cómo confirmar con Kubernetes (un `SchemaRolloutAck`).
+
+### 7.3 El diseño, en resumen
+
+**El directorio: un catálogo de dominios.** Los consumer groups son muchos y cambian; los dominios son pocos y estables.
+Un catálogo explícito dice, por dominio:
+
+```yaml
+domains:
+  - name: billing
+    match: [billing, bill]            # palabras completas en el nombre del consumer group
+    namespaces: [billing]             # desde dónde valen sus acks
+    slack: { help: "#help-billing", alerts: "#alerts-billing", group: "@billing" }
+    jira: { project: BILL, closeTransition: Done }   # sin transición: solo se comenta
+```
+
+- Un `ConfigMap` en el namespace del operador, uno por entorno, desplegados desde una sola fuente en git; lo mantiene el
+  equipo de plataforma de Kafka. Una orden puede **proponerlo** buscando canales con patrones, pero al avisar solo se
+  usa la tabla revisada.
+- Un consumer group con dos dominios es **ambiguo**, y uno sin ninguno es **«sin destino»**: los dos van al canal de
+  plataforma al abrir el rollout. Un `SchemaRolloutSubscription` en el namespace del equipo resolvería las excepciones.
+- La misma relación sirve para **comprobar quién puede confirmar** (el namespace del ack), un límite abierto de la
+  [guía 03](../guia/03-recursos.md).
+
+**La forma de los avisos de un rollout.** Un mensaje **por rollout y dominio**, que abre un **hilo**; el mensaje raíz se
+edita como resumen vivo. Un **ticket por rollout y dominio**, con la fecha límite. El productor tiene su propio hilo.
+Cada mensaje lleva el entorno (`[STA]`, `[PROD]`).
+
+**Tres niveles de gravedad:**
+
+| Nivel | Ejemplos | Dónde y cuándo |
+|---|---|---|
+| Informativo | Anuncio, confirmaciones, liberación | En el hilo, en horario |
+| Requiere acción | Recordatorios, «listo para liberar», plazo vencido | Hilo y canal, con mención al grupo, en horario |
+| Algo puede estar roto | Uso prematuro, anomalía tras liberar, evaluaciones CRITICAL | Al momento; la anomalía y las CRITICAL, también en `#alerts-*` |
+
+Los recordatorios salen a una hora fija en día laborable, cada vez más visibles, con hitos configurables. Las
+evaluaciones del assessor, que no tienen rollout, van como mensajes sueltos, con ticket solo para las CRITICAL y para
+`UNANNOUNCED_BACKWARD_CHANGE`.
+
+### 7.4 Lo que cambia además de los avisos
+
+- **Entregar de verdad:** idempotencia (al crear un ticket, buscar antes si ya existe), errores `4xx` sin reintento,
+  espera creciente con `429` y `5xx`, el destino concreto guardado en `REQUESTED`, y los fallos visibles en el `status`
+  del `SchemaRollout` y en el canal de plataforma.
+- **Contrato y operador:** una confirmación nueva, `OBJECTION` (oponerse de forma provisional, con motivo; no bloquea
+  READY); comprobar el namespace de cada ack; una ventana de vigilancia por consumidor; un recordatorio si el productor
+  no libera; la cancelación automática de un rollout vencido; reutilizar confirmaciones al reintentar un rollout
+  revertido con el mismo esquema.
+- **Varios clusters de Kafka con un operador por entorno:** el operador ya admite varios `SchemaGovernance`, pero solo
+  se ha probado con uno a la vez. **Hay que probarlo antes que los avisos reales**, o con ellos.
+
+### 7.5 Cómo se haría (orden propuesto, sin acordar)
+
+| Paso | Qué |
+|---|---|
+| 7.1 | Varios clusters con el operador en el lab (`bss` y `cdr` a la vez) |
+| 7.2 | El catálogo de dominios: formato, carga desde el `ConfigMap`, resolución de cada consumer group, «sin destino» |
+| 7.3 | La entrega: un Slack y un Jira falsos (un contenedor que registra las peticiones) en Compose y en kind |
+| 7.4 | El canal de Slack: bot, hilos, mensaje raíz editable, niveles de gravedad |
+| 7.5 | Jira: un ticket por rollout y dominio, comentarios, cierre configurable |
+| 7.6 | Los cambios de contrato y de operador de §7.4, uno a uno |
+| 7.7 | Demostraciones nuevas: «sin destino», un `4xx` permanente, un `429` con su espera, el fallo en el `status` |
+
+### 7.6 Decisiones abiertas
+
+- **Entregar nosotros o solo publicar** el topic `notifications` y que otro entregue (por ejemplo, Kafka Connect). Todo
+  lo hablado apunta a entregar nosotros, pero se decidirá en una fase propia sobre la evolución del notifier.
+- La vigilancia más estricta de dispensados y objetores; los festivos y la zona horaria; el límite tras el que se
+  cancela un rollout vencido; si una objeción bloquea hasta la fecha D; reabrir el ticket ante una anomalía; sacar el
+  dominio del namespace donde corre el consumidor; botones en el chat (exigen exponer el operador).
