@@ -70,8 +70,14 @@ make lab-up operator        # el cluster de kind (schema-lab) y el Cluster Opera
 make cluster-all C=bss      # Kafka 4.0 (KRaft, un nodo), usuarios, Schema Registry, toolbox y topics
 make rollout-operator       # construye la imagen, la carga en kind e instala el operador con su chart de Helm
 make governance C=bss       # aplica infra/operator/governance-bss.yaml: el operador despliega la plataforma
-make lab-demo-k8s           # seis demostraciones con recursos (~7 min); una sola: make lab-demo-k8s-2
+make cluster-all governance C=cdr   # el segundo cluster de Kafka y su plataforma, con el mismo operador
+make lab-demo-k8s           # siete demostraciones con recursos (~11 min); una sola: make lab-demo-k8s-2
 ```
+
+Las demostraciones van contra `bss`; `LAB_CLUSTER=cdr make lab-demo-k8s-2` lanza una contra `cdr`. La 7 usa los dos a
+la vez: el mismo subject salvo el prefijo, los mismos consumer groups y el mismo namespace de equipo en cada cluster, y
+comprueba que los rollouts, los acks y los avisos no se mezclan, y que quitar la plataforma de uno no toca la del otro.
+Con las dos plataformas, el nodo de kind usa unos 5 GB.
 
 **Qué ver:**
 

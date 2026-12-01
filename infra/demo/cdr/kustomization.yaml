@@ -1,0 +1,8 @@
+# El segundo cluster (fase 7, paso 7.1): lo mismo que infra/demo/bss, para cdr.
+# Lo que usan las demostraciones contra el lab (fases 4a y 4b), aparte de la plataforma:
+# el productor Avro (demo-client) y las comprobaciones de solo lectura (checker, KafkaUser avro-checker)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - demo-client.yaml
+  - checker.yaml

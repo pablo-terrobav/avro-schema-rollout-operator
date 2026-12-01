@@ -2,7 +2,8 @@
 #
 # DEMO_TARGET elige contra qué se ejecutan (las historias son las mismas):
 #   compose (por defecto): la pila de Docker Compose (cluster "demo", sin mTLS)
-#   lab                  : el cluster "bss" del lab de Strimzi, con la plataforma dentro (make governance), mTLS y ACLs
+#   lab                  : un cluster del lab de Strimzi, con la plataforma dentro (make governance), mTLS y ACLs.
+#                          LAB_CLUSTER elige cuál: bss (por defecto) o cdr (fase 7, paso 7.1)
 #
 # Cada demostración es una historia corta: los pasos que daría una persona (tocar el SR, dar órdenes al coordinador,
 # producir y consumir) y, después de cada paso, una comprobación de lo que el sistema ha publicado (check). Termina
@@ -13,10 +14,14 @@ set -a; source .env; set +a
 
 DEMO_TARGET="${DEMO_TARGET:-compose}"
 if [ "$DEMO_TARGET" = lab ]; then
-  CL=bss; SR="http://localhost:32181"; CFG=/config/bss.properties
   KCTX="${KCTX:-$(KUBECONFIG="$ROOT/.lab/kubeconfig" kubectl config current-context)}"
-  KC=(env KUBECONFIG="$ROOT/.lab/kubeconfig" kubectl --context "$KCTX" -n "$CL")
-  BOOT="$CL-kafka-bootstrap.$CL.svc:9093"
+  use_cluster() { # use_cluster <bss|cdr>: a partir de aquí, todo va contra ese cluster (su SR, su Kafka, su plataforma)
+    CL=$1; CFG="/config/$CL.properties"
+    case "$CL" in bss) SR="http://localhost:32181" ;; cdr) SR="http://localhost:32281" ;;
+      *) echo "cluster $CL: el lab solo tiene bss y cdr" >&2; exit 2 ;; esac
+    KC=(env KUBECONFIG="$ROOT/.lab/kubeconfig" kubectl --context "$KCTX" -n "$CL")
+    BOOT="$CL-kafka-bootstrap.$CL.svc:9093"; }
+  use_cluster "${LAB_CLUSTER:-bss}"
 else
   CL=demo; SR="http://localhost:${DEMO_SR_PORT}"; CFG=/config/demo.properties
 fi

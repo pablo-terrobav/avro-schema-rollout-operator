@@ -1,0 +1,51 @@
+# Quien comprueba (fase 4a): las demostraciones hacen sus comprobaciones (modo await) con una identidad propia de
+# SOLO LECTURA sobre los topics de plataforma. Las órdenes siguen pasando por el coordinador, que es quien puede
+# escribir eventos de rollout. Con mTLS y ACLs cada papel tiene su identidad (en Docker Compose todos son el mismo).
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: avro-checker
+  namespace: cdr
+  labels: { strimzi.io/cluster: cdr, app.kubernetes.io/part-of: schema-platform }
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource: { type: topic, name: cdr.platform., patternType: prefix }
+        operations: [Describe, DescribeConfigs, Read]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checker
+  namespace: cdr
+  labels: { app.kubernetes.io/name: checker }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: checker }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: checker }
+    spec:
+      containers:
+        - name: checker
+          image: avro-schema-rollout:dev
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]   # en espera: se usa con kubectl exec deploy/checker -- avro-rollout await …
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: cluster-ca, mountPath: /certs/ca, readOnly: true }
+            - { name: user-cert, mountPath: /certs/user, readOnly: true }
+          resources:
+            requests: { memory: 64Mi, cpu: 10m }
+            limits:   { memory: 384Mi, cpu: "1" }
+      volumes:
+        - name: config
+          configMap: { name: schema-platform-config }
+        - name: cluster-ca
+          secret: { secretName: cdr-cluster-ca-cert }
+        - name: user-cert
+          secret: { secretName: avro-checker }

@@ -60,8 +60,9 @@ The `spec` is the request, Kafka events are the accepted facts, and the `status`
 # 1. Docker only: Kafka, Schema Registry and the six processes in Compose, five self-checking demos
 make demo-up demo demo-down
 
-# 2. Kubernetes: kind, Strimzi (mTLS, ACLs) and the operator, six demos with resources
+# 2. Kubernetes: kind, Strimzi (mTLS, ACLs) and one operator for two Kafka clusters, seven demos with resources
 make lab-up operator cluster-all C=bss rollout-operator governance C=bss
+make cluster-all governance C=cdr
 make lab-demo-k8s
 
 # 3. Develop: Java 21, Maven and Docker (Testcontainers)

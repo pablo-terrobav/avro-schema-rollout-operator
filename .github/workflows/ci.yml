@@ -5,7 +5,7 @@
 #            del código
 #   chart    cada push a main y cada PR: helm lint y helm template del chart del operador (fase 6)
 #   compose  cada push a main y cada PR: las cinco demostraciones con Docker Compose
-#   kind     a mano y cada semana: Strimzi, el operador y las seis demostraciones con recursos
+#   kind     a mano y cada semana: Strimzi, el operador y las siete demostraciones con recursos (bss y cdr)
 #
 # Las acciones van fijadas por SHA de commit (la versión, en el comentario); kind, kubectl y helm, por versión y suma.
 name: CI
@@ -136,10 +136,16 @@ jobs:
           tar -xzf helm.tgz linux-amd64/helm
           sudo install -m 0755 kind kubectl linux-amd64/helm /usr/local/bin/
           kind version; kubectl version --client; helm version --short
-      - name: El lab (kind y Strimzi) y el cluster bss
-        run: make lab-up operator cluster-all C=bss
-      - name: El operador y la plataforma de bss
-        run: make rollout-operator governance C=bss
+      # Dos clusters de Kafka: la demostración 07 comprueba que un solo operador los gobierna sin mezclarlos
+      # (docs/diario/08, fase 7, paso 7.1). Juntos ocupan unos 5 GB.
+      - name: El lab (kind y Strimzi) y los clusters bss y cdr
+        run: |
+          make lab-up operator cluster-all C=bss
+          make cluster-all C=cdr
+      - name: El operador y las plataformas de bss y cdr
+        run: |
+          make rollout-operator governance C=bss
+          make governance C=cdr
       - name: make lab-demo-k8s
         run: make lab-demo-k8s
       - name: make ci-diagnostics

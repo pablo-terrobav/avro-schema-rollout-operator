@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+import org.apache.kafka.common.KafkaException;
 import io.github.pabloterrobav.avrorollout.operator.crd.Ref;
 import io.github.pabloterrobav.avrorollout.operator.crd.SchemaGovernance;
 import io.github.pabloterrobav.avrorollout.rollout.RolloutOrder;
@@ -65,6 +67,25 @@ public final class Governances {
         Connection fresh = new Connection(g.getMetadata().getResourceVersion(), build(k8s, g));
         connections.put(key, fresh);
         return fresh;
+    }
+
+    /**
+     * Una llamada a Kafka: si el cluster no responde (no se resuelve, no se conecta, se agota el tiempo), es un «aún no»
+     * ({@link NotReady}), no un error. Así el reconciliador guarda el motivo en el {@code status} y vuelve a intentarlo
+     * cada pocos segundos; si el error llegara al SDK, este se rendiría tras unos reintentos y el recurso se quedaría
+     * sin reconciliar aunque Kafka volviera (docs/diario/08, fase 7, paso 7.1).
+     */
+    static <T> T kafka(String cluster, Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (RuntimeException e) {
+            for (Throwable c = e; c != null; c = c.getCause()) {
+                if (c instanceof KafkaException) {
+                    throw new NotReady("sin conexión con el Kafka de " + cluster + ": " + c.getMessage());
+                }
+            }
+            throw e;
+        }
     }
 
     private ProcessConfig build(KubernetesClient k8s, SchemaGovernance g) {
@@ -137,7 +158,7 @@ public final class Governances {
         public synchronized RolloutProjection snapshot() {
             long now = System.currentTimeMillis();
             if (snapshot == null || now - snapshotAt > SNAPSHOT_MILLIS) {
-                snapshot = CoordinatorProcess.snapshot(cfg);
+                snapshot = kafka(cfg.cluster(), () -> CoordinatorProcess.snapshot(cfg));
                 snapshotAt = now;
             }
             return snapshot;
@@ -149,7 +170,8 @@ public final class Governances {
          */
         public synchronized List<RolloutEvent> order(RolloutOrder order, String key) {
             try {
-                return CoordinatorProcess.order(cfg, order, Instant.now(), key);
+                // Repetir una orden es seguro: sus eventos tienen eventId determinista y no se publican dos veces
+                return kafka(cfg.cluster(), () -> CoordinatorProcess.order(cfg, order, Instant.now(), key));
             } finally {
                 snapshot = null;
             }

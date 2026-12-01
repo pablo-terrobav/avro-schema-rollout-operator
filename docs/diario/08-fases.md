@@ -21,7 +21,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 4 | Lab de Strimzi portable y operador de Kubernetes (4a: lab y plataforma dentro del cluster; 4b: operador) | ✅ Completada (2026-11-21) |
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
-| 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30), sin código |
+| 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -1547,3 +1547,181 @@ evaluaciones del assessor, que no tienen rollout, van como mensajes sueltos, con
 - La vigilancia más estricta de dispensados y objetores; los festivos y la zona horaria; el límite tras el que se
   cancela un rollout vencido; si una objeción bloquea hasta la fecha D; reabrir el ticket ante una anomalía; sacar el
   dominio del namespace donde corre el consumidor; botones en el chat (exigen exponer el operador).
+
+### 7.7 Paso 7.1: varios clusters de Kafka con un solo operador (diseño, 2026-12-01)
+
+> Diseño acordado el 2026-12-01. Cuando se hagan las pruebas, los resultados irán en una sección aparte, con
+> lo encontrado y lo arreglado.
+
+**Objetivo.** Comprobar que **un operador** gobierna **varios clusters de Kafka a la vez** sin que se mezclen. Es lo que
+necesita una organización con un Kubernetes por entorno y varios clusters de Kafka en cada uno
+([§7.4](#74-lo-que-cambia-además-de-los-avisos)). No depende de ninguna decisión sobre los avisos.
+
+**Dónde.** En local: el cluster de kind `schema-lab`, sobre el Docker del perfil de Colima `testcontainers`
+(`make colima-up`), siempre con el kubeconfig aislado `.lab/kubeconfig`.
+
+**Punto de partida.**
+- El lab ya tiene dos clusters de Kafka de Strimzi, `bss` y `cdr`, cada uno con su Schema Registry y en su namespace
+  (`infra/clusters/`).
+- Solo `bss` tiene `SchemaGovernance` (`infra/operator/governance-bss.yaml`) y, por tanto, plataforma.
+- El operador ya está pensado para varios: vigila todos los namespaces, despliega cada plataforma en el namespace de su
+  `SchemaGovernance` y guarda los certificados de cada una en su propia carpeta (`/work/<namespace>/<nombre>`). Los
+  topics de la plataforma llevan el nombre del cluster (`<cluster>.platform.…`). Pero **nunca se ha probado con dos a la
+  vez**.
+- Las demostraciones de Kubernetes (`demos/k8s/`) ya crean los acks en el namespace de cada equipo, apuntando al rollout
+  del namespace del cluster. Pero contra el lab solo saben ir a `bss`: el cluster y el puerto de su Schema Registry
+  están fijos en `demos/lib.sh`.
+
+**Las pruebas:**
+
+| # | Prueba | Qué se espera |
+|---|---|---|
+| 1 | **Dos plataformas a la vez.** Un `SchemaGovernance` para `cdr` (`infra/operator/governance-cdr.yaml`, nuevo) junto al de `bss` | Las dos en `Ready 6/6`. Cada plataforma usa su Kafka, su Schema Registry, sus usuarios y sus certificados. El operador no se reinicia ni da errores |
+| 2 | **Dos rollouts en paralelo, del mismo subject.** Uno en `bss` y otro en `cdr` al mismo tiempo, con el mismo nombre de subject y de rollout a propósito | Cada uno avanza por su cuenta. Un ack cuenta solo para el suyo. Los avisos de uno no aparecen en el buzón del otro. Los `status` de los recursos coinciden con los eventos de cada Kafka |
+| 3 | **Un equipo con consumidores en los dos clusters.** Un mismo namespace de equipo con un ack para el rollout de `bss` y otro para el de `cdr` | Cada ack se aplica a su rollout por su `rolloutRef`. Los dos rollouts llegan a READY |
+| 4 | **Errores de un solo cluster.** Un ack que apunta a un rollout que no existe, o a un participante del otro cluster | Rechazado, con un motivo claro en su `status`. El otro cluster sigue igual |
+| 5 | **Quitar una plataforma.** Borrar el `SchemaGovernance` de `cdr` | Desaparece solo la plataforma de `cdr`. `bss` sigue en `Ready 6/6` y su rollout no se entera. Volver a crearlo la recupera |
+| 6 | **Lo de siempre sigue igual.** `make lab-demo-k8s` con las dos plataformas en marcha | 6/6 en `bss`, como en la fase 6 |
+
+**Lo que se mide antes de nada: la memoria.** Dos Kafkas, dos Schema Registries, doce procesos de plataforma y el
+operador, todo en los 8 GB del perfil. Si no cabe, hay dos salidas: dar más memoria al perfil `testcontainers` o
+reducir los recursos de cada pod en el lab. Se mide con `kubectl top` y con el uso del propio Docker.
+
+**Lo que se busca en concreto** (los sitios donde dos clusters podrían pisarse):
+- nombres de recursos o de consumer groups de la plataforma que no lleven el cluster;
+- la caché del operador y sus reconciliadores: un rollout de `cdr` resuelto contra el `SchemaGovernance` de `bss`;
+- las carpetas de certificados en `/work`;
+- los buzones (`notify.outbox`) y los usuarios de Kafka de cada plataforma;
+- que el lineage de un cluster no vea los consumer groups del otro.
+
+**Cómo se haría:**
+1. `make colima-up`, `make lab-up` y el lab de siempre; medir la memoria con `bss` solo.
+2. `governance-cdr.yaml` y `infra/demo/cdr` (el cliente de demostración y la identidad de solo lectura de `cdr`), copiados
+   de los de `bss`; `make governance C=cdr`; medir otra vez.
+3. Que las demostraciones puedan ir contra cualquier cluster: el cluster y el puerto del Schema Registry, en una variable
+   (por ejemplo, `LAB_CLUSTER=cdr`) en lugar de fijos.
+4. Una demostración nueva, `demos/k8s/07-dos-clusters.sh`, con las pruebas 2 a 5. Se puede repetir y se comprueba sola,
+   como las demás, así que queda como prueba permanente y no como algo que se hizo una vez a mano.
+5. `make lab-demo-k8s` completo (prueba 6). Al final, `make lab-stop` y `make colima-down`.
+
+**Decisiones (acordadas el 2026-12-01, las cuatro como se proponen):**
+
+| # | Pregunta | Propuesta |
+|---|---|---|
+| 1 | Si no cabe en 8 GB: ¿más memoria al perfil `testcontainers`, o pods más pequeños en el lab? | Primero medir. Si hace falta, subir el perfil (solo afecta al lab), porque reducir los pods puede esconder problemas |
+| 2 | ¿Las pruebas 2 a 5 en una demostración nueva que se queda, o solo a mano? | Una demostración nueva (`07-dos-clusters.sh`) |
+| 3 | ¿Entra la demostración nueva en `make lab-demo-k8s` y en el trabajo `kind` del CI? | En `make lab-demo-k8s`, sí. En el CI, depende de lo que ocupe: el runner tiene menos memoria que el lab |
+| 4 | Si sale un fallo del operador, ¿se arregla en este paso? | Sí, si es pequeño. Si cambia el diseño, se para y se habla |
+
+### 7.8 Paso 7.1: lo hecho y cómo se ha probado (✅ 2026-12-01)
+
+**Resultado.** Un solo operador gobierna `bss` y `cdr` a la vez sin mezclarlos: las seis pruebas del diseño pasan.
+Por el camino salió **un fallo del operador** (un rollout se quedaba congelado tras una caída de Kafka), que se ha
+arreglado, y **un límite** de memoria reservada en el lab.
+
+**Ficheros:**
+- `infra/operator/governance-cdr.yaml` e `infra/demo/cdr/` (el cliente de demostración y la identidad de solo lectura de
+  `cdr`): copias de los de `bss` con el cluster cambiado.
+- `demos/lib.sh`: el cluster ya no está fijo. `LAB_CLUSTER` elige `bss` (por defecto) o `cdr`, y `use_cluster` cambia de
+  cluster dentro de una misma demostración. `demos/wait-ready.sh` espera a los procesos de `LAB_CLUSTER`.
+- `demos/k8s/lib.sh`: `not_in_outbox`, que comprueba que un buzón **no** contiene algo (que los clusters no se cruzan
+  es una ausencia).
+- `demos/k8s/07-dos-clusters.sh`: la demostración nueva, con las pruebas 1 a 5. Entra en `make lab-demo-k8s`.
+- El arreglo del operador (más abajo): `Governances.java`, `RolloutReconciler.java` y un test nuevo, `GovernancesTest`.
+- El CI: el trabajo `kind` crea también `cdr` y su plataforma (decisión 3; caben en el runner, ver la memoria).
+- La documentación: README, README.en, guías 02 y 05 y la ayuda de `make lab-demo-k8s`.
+
+**Dónde:** el lab de kind `schema-lab`, en el perfil de Colima `testcontainers` (4 CPU, 8 GB), con `.lab/kubeconfig`.
+Los logs de cada ejecución quedaron en `.lab/runs/` (no se versiona).
+
+#### La memoria
+
+| Momento | Nodo de kind (uso real) | Disponible en la máquina virtual |
+|---|---|---|
+| Solo `bss` (Kafka, Schema Registry y su plataforma) | 2,95 GiB | 4,5 GB |
+| Más el Kafka y el Schema Registry de `cdr` | 3,95 GiB | — |
+| Más la plataforma de `cdr` | 4,65 GiB | 2,8 GB |
+
+**Cabe en 8 GB sin tocar el perfil** (decisión 1). Pero la memoria **reservada** (`requests`) es otra cosa: 7.714 Mi,
+el **97 %** de lo que ofrece el nodo (3.392 Mi por cluster). Se notó una vez: al recrear la plataforma de `cdr`
+(prueba 5), los pods nuevos dieron `FailedScheduling: Insufficient memory` durante un segundo, mientras los viejos
+terminaban. Se resolvió solo. **Para un tercer cluster habría que subir el perfil** o bajar las reservas del lab.
+
+#### Las pruebas
+
+| # | Prueba | Resultado |
+|---|---|---|
+| 1 | Dos plataformas a la vez | ✅ `cdr` en `Ready 6/6` en 6 s, junto a `bss`. El operador no se reinicia ni da errores |
+| 2 | Dos rollouts en paralelo | ✅ `rolloutId` distintos (incluye el cluster); cada uno avanza por su cuenta hasta `COMPLETED` |
+| 3 | Un equipo con consumidores en los dos clusters | ✅ Desde el mismo namespace, el ack de `bss` se acepta y en `cdr` el participante sigue `PENDING`; el ack de `cdr`, con un lector que no vale, se rechaza sin tocar `bss`. Los buzones no se cruzan |
+| 4 | Errores de un solo cluster | ✅ Un ack a un rollout que no existe espera (`WAITING`) con el motivo «no existe el SchemaRollout …»; un ack en `bss` de un grupo que solo está en `cdr` es `INVALID` («no es participante … (participantes: [billing-app, crm-sync])») |
+| 5 | Quitar la plataforma de `cdr` | ✅ Desaparece solo la de `cdr`; `bss` sigue `Ready`. Recrearla la recupera, y su rollout sigue `COMPLETED` en Kafka |
+| 6 | Lo de siempre | ✅ `make lab-demo-k8s`: 7/7 (las seis y la nueva), 108 comprobaciones, en 10:19 |
+
+Las ejecuciones, en orden:
+
+| Ejecución | Resultado |
+|---|---|
+| `07-dos-clusters`, primera | ❌ 40/41 en 4:18. El fallo era **de la demostración**: comprobaba `RELEASED` en los dos clusters uno detrás de otro, y `cdr` ya había pasado su ventana de vigilancia (20 s en el lab) y estaba `COMPLETED`. Se cambió por el evento `ROLLOUT_RELEASED` en Kafka, que no caduca |
+| `07-dos-clusters`, segunda | ✅ 41/41 en 3:08 |
+| `make lab-demo-k8s` | ✅ 7/7 en 10:19 |
+| La prueba de caída, sin el arreglo y con él | Ver abajo |
+| `make build` (con el arreglo) | ✅ 193 tests unitarios, 4 nuevos; los CRD del chart no cambian (`make chart-crds-check`) |
+| `make lab-demo-k8s` con el operador arreglado | ✅ 7/7 en 10:08 |
+| `LAB_CLUSTER=cdr make lab-demo-k8s-2` | ✅ 18/18 en 1:43: las demostraciones de siempre también van contra `cdr` |
+| `make demo-up demo demo-down` (Compose, por el cambio en `demos/lib.sh`) | ✅ 5/5 en 5:04 |
+| `actionlint` y el comprobador de privacidad | ✅ |
+
+#### Una prueba añadida: el Kafka de `cdr` caído
+
+No estaba en el diseño. Salió de los logs del arranque del lab: mientras el Kafka de `bss` aún no resolvía por DNS, el
+operador intentó reconciliar rollouts antiguos, falló y el SDK dio por **agotados los reintentos**
+(«Exhausted retries»). Con dos clusters la pregunta es obligada: si se cae uno, ¿qué pasa con el otro, y con el caído
+cuando vuelve?
+
+**Cómo:** se para el Cluster Operator de Strimzi (para que no lo levante) y se borra el pod del broker de `cdr`. Con
+`cdr` caído, se crea un `SchemaRollout` en `cdr` y se lanza la demostración 2 contra `bss`. Después se vuelve a escalar
+Strimzi y se mira el rollout **sin tocarlo**.
+
+| | Sin el arreglo | Con el arreglo |
+|---|---|---|
+| `bss` mientras `cdr` está caído | ✅ La demostración 2, 18/18 en 1:51 | ✅ 18/18 en 1:37 |
+| El rollout de `cdr` creado durante la caída | **Sin `status`**: nada dice por qué no avanza | A los 30 s: «sin conexión con el Kafka de cdr: Timeout expired while fetching topic metadata» |
+| Cuando vuelve el broker de `cdr` (unos 5 min) | ❌ **Congelado:** tres minutos después, sin `status`. Una anotación no lo despierta (el SDK solo reacciona a cambios del `spec`); cambiar el `spec` sí, y en 10 s pasa a `APPROVED` | ✅ `APPROVED` solo, sin tocarlo; ni un «Exhausted retries» en el log |
+
+**La causa.** Los reconciliadores trataban como «aún no» (`Governances.NotReady`: guardar el motivo y reintentar cada
+pocos segundos) que faltara un recurso de Kubernetes, pero no que Kafka no respondiera. Ese error llegaba al SDK, que
+reintenta unas pocas veces con espera creciente y luego se rinde: el recurso no se vuelve a reconciliar hasta que cambia
+su `spec` o hasta la resincronización periódica (10 horas por defecto). Un volcado de hilos confirmó que no había
+ningún hilo colgado: simplemente nadie lo volvía a programar.
+
+**El arreglo** (decisión 4: pequeño y localizado). `Governances.kafka(cluster, llamada)` envuelve las tres llamadas del
+operador a Kafka: la foto del estado, las órdenes y los consumer groups del lineage. Un `KafkaException`, directo o
+envuelto en otra excepción, se convierte en `NotReady` con el motivo. Los tres reconciliadores ya sabían qué hacer con
+él. Repetir una orden es seguro: sus eventos tienen `eventId` determinista y no se publican dos veces.
+
+**Observado sin confirmar:** justo después de la caída, `LAB_CLUSTER=cdr demos/wait-ready.sh` no vio «en vivo» a los
+seis procesos de `cdr` en 3 minutos, y diez minutos después sí. Los eventos muestran que **no se reiniciaron** durante
+la caída. Lo más probable es que los avisos de reconexión rotaran el log y se perdieran las líneas de arranque que busca
+la espera, o que aún se estuvieran poniendo al día. No se pudo comprobar, porque la prueba 5 sustituyó esos pods.
+
+#### Lo que se encontró por el camino
+
+- **El bash del Mac es el 3.2,** sin arrays asociativos (`declare -A`). La demostración usa variables normales
+  (`RID_bss`, `RID_cdr`), que valen igual en el Mac y en el CI.
+- **El nombre del subject lleva el cluster** (`bss.…`, `cdr.…`), así que la prueba 2 no puede usar exactamente el mismo
+  subject en los dos. Se repite todo lo demás, que es lo traicionero: el resto del nombre, los consumer groups y el
+  namespace del equipo.
+- **Los logs de kubelet se rotan:** para investigar algo después, hay que guardar el log mientras ocurre
+  (`kubectl logs -f` a un fichero).
+
+#### Qué queda
+
+- **La caída de Kafka no está en ninguna demostración:** exige parar Strimzi y tarda unos 10 minutos. Queda descrita
+  aquí para repetirla a mano.
+- **Mientras un Kafka no responde,** cada reconciliación de sus recursos ocupa un hilo hasta que vence el tiempo de
+  Kafka (hasta un minuto). Con dos clusters no se ha notado (el SDK tiene muchos hilos), pero con muchos recursos de un
+  cluster caído podría frenar al resto. Se podría bajar ese tiempo en las conexiones del operador.
+- **`wait-ready.sh` depende de líneas de arranque del log,** que se pueden rotar. Sería más robusto mirar algo que el
+  proceso publique de forma periódica.
+- La primera ejecución real del trabajo `kind` del CI con `cdr`, cuando se suba el repositorio.

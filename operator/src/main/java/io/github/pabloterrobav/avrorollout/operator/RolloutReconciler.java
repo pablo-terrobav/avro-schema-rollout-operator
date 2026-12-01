@@ -175,7 +175,8 @@ public class RolloutReconciler implements Reconciler<SchemaRollout>, Cleaner<Sch
     }
 
     private static List<String> observed(Governances.Connection conn, String subject) {
-        Set<String> groups = LineageProcess.groupsBySubject(conn.cfg()).getOrDefault(subject, Set.of());
+        Set<String> groups = Governances.kafka(conn.cfg().cluster(), () -> LineageProcess.groupsBySubject(conn.cfg()))
+                .getOrDefault(subject, Set.of());
         return List.copyOf(new TreeSet<>(groups));
     }
 

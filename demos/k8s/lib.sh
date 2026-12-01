@@ -88,6 +88,12 @@ kcheck() { # kcheck <recurso> <ns> <campo> <valor> [timeout]: espera a que el st
     FAILS=$((FAILS + 1))
   fi; }
 
+not_in_outbox() { # not_in_outbox <destinatario> <texto>: el buzón del cluster actual NO lo contiene (no se cruzan)
+  CHECKS=$((CHECKS + 1))
+  local n; n=$("${KC[@]}" exec deploy/notifier -- cat "/outbox/$1.log" 2>/dev/null | grep -c "$2" || true)
+  if [ "${n:-0}" -eq 0 ]; then echo "✅ buzón de $1 en $CL: nada de $2"
+  else echo "❌ buzón de $1 en $CL: $n avisos de $2"; FAILS=$((FAILS + 1)); fi; }
+
 kgone() { # kgone <recurso> <ns>: espera a que el recurso desaparezca (el finalizer lo suelta)
   CHECKS=$((CHECKS + 1))
   if "${KCL[@]}" wait "$1" -n "$2" --for=delete --timeout="${3:-60}s" >/dev/null 2>&1; then echo "✅ $1 ya no existe"

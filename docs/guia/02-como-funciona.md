@@ -122,6 +122,8 @@ Las variantes, cada una con su demostración:
 - **Plazo vencido (5):** llega D con pendientes (`ROLLOUT_OVERDUE`) y el productor amplía la fecha en el `spec`.
 - **Dispensa y borrado (6):** gobierno dispensa a un participante con un `SchemaRolloutWaiver`; borrar el recurso de un
   rollout activo da una cancelación explícita.
+- **Dos clusters (7, solo con el operador):** un rollout en `bss` y otro en `cdr` a la vez, con los mismos consumer
+  groups y el mismo namespace de equipo. Cada ack cuenta solo para su rollout y cada aviso se queda en su cluster.
 - **Sin rollout (1):** alguien hace la excepción "a mano". `COMPAT_DRIFT` y `UNANNOUNCED_BACKWARD_CHANGE`, y un aviso al
   dueño del dominio.
 

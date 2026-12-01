@@ -128,7 +128,8 @@ make lab-up operator        # el cluster de kind y el Cluster Operator de Strimz
 make cluster-all C=bss      # Kafka, usuarios, Schema Registry, toolbox y topics (C=cdr para el segundo)
 make rollout-operator       # el operador: CRD (generados desde el código), RBAC y Deployment
 make governance C=bss       # la plataforma de bss, desplegada por el operador
-make lab-demo-k8s           # seis demostraciones con recursos (las cinco de arriba y una de dispensa y borrado)
+make cluster-all governance C=cdr   # el segundo cluster, con su plataforma: el mismo operador gobierna los dos
+make lab-demo-k8s           # siete demostraciones con recursos (las cinco de arriba, dispensa y borrado, y dos clusters)
 KUBECONFIG=.lab/kubeconfig kubectl get sgov,srol,sack,swaiv -A
 make lab-stop               # parar sin perder estado (make lab-up lo vuelve a arrancar)
 ```

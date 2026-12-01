@@ -1,0 +1,19 @@
+# La plataforma de cdr (fase 7, paso 7.1): el segundo cluster de Kafka, gobernado por el mismo operador que bss.
+apiVersion: avrorollout.pablo-terrobav.github.io/v1alpha1
+kind: SchemaGovernance
+metadata:
+  name: cdr
+  namespace: cdr
+spec:
+  cluster: cdr
+  kafkaRef: cdr
+  schemaRegistryUrl: http://schema-registry.cdr.svc:8081
+  image: avro-schema-rollout:dev
+  settings:
+    # Tiempos cortos, como en Docker Compose: las demostraciones corren igual
+    loop.seconds: "2"
+    rollout.minNoticeBusinessDays: "0"
+    rollout.monitoringSeconds: "20"
+    rollout.lagThreshold: "5"
+    notify.outbox: /outbox
+    notify.assessmentWindowSeconds: "20"

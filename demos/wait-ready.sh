@@ -4,10 +4,10 @@
 # su arranque en frío, y ese cambio entraría en la foto inicial (STATE_OBSERVED) en vez de como transición.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# DEMO_TARGET=lab: los Deployment del cluster bss (make governance); si no, la pila de Docker Compose
+# DEMO_TARGET=lab: los Deployment del cluster LAB_CLUSTER (bss por defecto; make governance); si no, Docker Compose
 if [ "${DEMO_TARGET:-compose}" = lab ]; then
   KCTX="${KCTX:-$(KUBECONFIG=.lab/kubeconfig kubectl config current-context)}"
-  logs() { KUBECONFIG=.lab/kubeconfig kubectl --context "$KCTX" -n bss logs "deploy/$1" 2>/dev/null; }
+  logs() { KUBECONFIG=.lab/kubeconfig kubectl --context "$KCTX" -n "${LAB_CLUSTER:-bss}" logs "deploy/$1" 2>/dev/null; }
 else
   logs() { docker compose logs --no-log-prefix "$1" 2>/dev/null; }
 fi

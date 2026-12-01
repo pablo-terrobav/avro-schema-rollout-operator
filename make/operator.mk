@@ -33,7 +33,7 @@ governance: ## [C=] La plataforma de C, generada por el operador desde su Schema
 	$(KUBECTL) wait schemagovernance/$(C) -n $(C) --for=jsonpath='{.status.phase}'=Ready --timeout=5m
 	$(KUBECTL) get schemagovernance -n $(C)
 
-lab-demo-k8s: ## Las demostraciones con el operador (demos/k8s): órdenes como recursos (make governance antes)
+lab-demo-k8s: ## Las demostraciones con el operador (demos/k8s): órdenes como recursos (make governance C=bss y C=cdr antes)
 	bash demos/k8s/all.sh
 
 lab-demo-k8s-%: ## Una demostración con el operador: make lab-demo-k8s-2
