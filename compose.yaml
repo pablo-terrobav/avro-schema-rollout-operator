@@ -17,6 +17,14 @@ x-platform: &platform
     setup:
       condition: service_completed_successfully
   restart: unless-stopped
+  # healthy = el proceso se ha puesto al día al arrancar (lo escribe él; docs/diario/08 §7.9). Lo espera wait-ready.sh
+  environment:
+    AVRO_READY_FILE: /tmp/avro-ready
+  healthcheck:
+    test: ["CMD", "test", "-f", "/tmp/avro-ready"]
+    interval: 2s
+    timeout: 2s
+    retries: 90
 
 services:
   kafka:

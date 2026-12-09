@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import io.github.pabloterrobav.avrorollout.operator.crd.SchemaGovernance;
+import io.github.pabloterrobav.avrorollout.runtime.Readiness;
 import io.github.pabloterrobav.avrorollout.runtime.setup.SetupProcess;
 
 /**
@@ -39,6 +40,8 @@ public final class GovernanceManifests {
     public static final String CONFIG_MAP = "schema-platform-config";
     public static final String PART_OF = "schema-platform";
     public static final String DEFAULT_IMAGE = "avro-schema-rollout:dev";
+    /** Donde cada proceso dice que está en vivo; lo mira la {@code readinessProbe} (docs/diario/08 §7.9). */
+    public static final String READY_FILE = "/tmp/avro-ready";
 
     /** Proceso → modo del jar. */
     public static final Map<String, String> PROCESSES = linked(
@@ -115,6 +118,10 @@ public final class GovernanceManifests {
                 .withNewSpec()
                 .addNewContainer().withName(name).withImage(image).withImagePullPolicy("IfNotPresent")
                 .withArgs(mode, "/config/" + propertiesFile(g))
+                // «En vivo» = el proceso se puso al día al arrancar (Readiness): lo que cuenta el 6/6 del status
+                .addNewEnv().withName(Readiness.ENV).withValue(READY_FILE).endEnv()
+                .withNewReadinessProbe().withNewExec().withCommand("test", "-f", READY_FILE).endExec()
+                .withPeriodSeconds(3).withFailureThreshold(1).endReadinessProbe()
                 .addNewVolumeMount().withName("config").withMountPath("/config").withReadOnly(true).endVolumeMount()
                 .addNewVolumeMount().withName("cluster-ca").withMountPath("/certs/ca").withReadOnly(true).endVolumeMount()
                 .addNewVolumeMount().withName("user-cert").withMountPath("/certs/user").withReadOnly(true).endVolumeMount()

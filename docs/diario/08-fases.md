@@ -21,7 +21,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 4 | Lab de Strimzi portable y operador de Kubernetes (4a: lab y plataforma dentro del cluster; 4b: operador) | ✅ Completada (2026-11-21) |
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
-| 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 |
+| 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -1725,3 +1725,119 @@ la espera, o que aún se estuvieran poniendo al día. No se pudo comprobar, porq
 - **`wait-ready.sh` depende de líneas de arranque del log,** que se pueden rotar. Sería más robusto mirar algo que el
   proceso publique de forma periódica.
 - La primera ejecución real del trabajo `kind` del CI con `cdr`, cuando se suba el repositorio.
+
+### 7.9 Paso 7.1: cerrar los flecos (diseño, 2026-12-09)
+
+> Las tres propuestas (A, B y C) se aprobaron el 2026-12-09. Lo hecho y lo encontrado está en §7.10; esto es el diseño
+> tal como se propuso.
+
+Tres flecos de §7.8 «Qué queda»: la comprobación que quedó indirecta (el arranque en frío) y dos mejoras. Al medir
+apareció un cuarto, que explica el tercero.
+
+#### 1. Arranque en frío: ✅ comprobado (2026-12-09)
+
+Con el lab parado desde el 1 de diciembre (`bss` y `cdr` con sus plataformas, 31 rollouts de demostraciones
+anteriores), `make colima-up lab-up` y el log del operador guardado desde su primer segundo (`kubectl logs -f` a un
+fichero, por la rotación):
+
+| | Resultado |
+|---|---|
+| Todos los pods de `bss` y `cdr` listos | ✅ En unos 2 minutos (antes, reinicios de los procesos hasta que Kafka y el SR responden) |
+| «Exhausted retries» en el log del operador | ✅ **Ninguno** (antes del arreglo de §7.8 aparecían en cada arranque). Mientras Kafka no resolvía por DNS, solo avisos `Couldn't resolve server …` |
+| Las dos `SchemaGovernance` | ✅ `Ready`, 6/6 |
+| Los 31 rollouts | ✅ Todos con `status` coherente (`COMPLETED`, `ROLLED_BACK`, `OVERDUE` esperando a sus consumidores) |
+| `wait-ready.sh` en `bss` y `cdr` | ✅ Los seis procesos en vivo |
+
+#### 2. Hallazgo: los logs se llenan de la configuración de Kafka
+
+Medido con el lab recién arrancado:
+
+| Log | Líneas por minuto |
+|---|---|
+| `coordinator`, `notifier`, `lineage`, `topics` (cada uno) | 10.000-14.000 |
+| `watcher`, `assessor` | unos cientos |
+| El operador | unas 3.200 |
+
+Casi todo es el cliente de Kafka escribiendo en `INFO` su configuración entera (unas 170 líneas) cada vez que se crea
+un consumidor, y los procesos periódicos crean varios en cada ciclo. El operador hace lo mismo en cada lectura del
+estado. Son unos 0,75 MB por minuto por proceso. kubelet rota el log a los 10 MB y `kubectl logs` solo enseña el
+fichero actual, así que **cada 13 minutos se pierde el principio del log**. Esto explica por qué se perdió el historial
+en §7.8, y hace muy probable la explicación del fallo de `wait-ready.sh` que quedó sin confirmar.
+
+#### 3. Propuestas
+
+| # | Qué | Cómo | Por qué así |
+|---|---|---|---|
+| A | **Menos ruido en los logs** | `simplelogger.properties` en la imagen de los procesos y en la del operador: `org.apache.kafka` e `io.confluent` en `warn`. Nuestro código y el SDK siguen en `info` | Los avisos que importan (no conecta, no resuelve) son `WARN` y se siguen viendo. Una línea de configuración por paquete, sin tocar código |
+| B | **El operador espera menos a un Kafka caído** | En las conexiones del operador (`Governances.build`): `default.api.timeout.ms`, `request.timeout.ms` y `max.block.ms` a 10 s. `TopicReader` deja de fijar 30 s para pedir las particiones y usa el tiempo de la conexión. Además, la `Connection` de un cluster **recuerda el fallo 10 s**: los demás recursos del mismo cluster responden `NotReady` al momento en vez de esperar uno detrás de otro | Las llamadas de un cluster van de una en una (`synchronized`): con un Kafka caído y N recursos suyos, el último esperaba N veces el tiempo de Kafka. Los procesos de la plataforma no cambian: siguen con los tiempos por defecto |
+| C | **`wait-ready.sh` mira la readiness, no el log** | Cada proceso, al ponerse en vivo (donde hoy escribe la línea que busca la espera), crea `/tmp/avro-ready`. Los `Deployment` que genera el operador llevan una `readinessProbe` (`test -f /tmp/avro-ready`), y Compose un `healthcheck` igual. `wait-ready.sh` espera a que los seis estén `Ready` (lab) o `healthy` (Compose) | Es lo que Kubernetes ya sabe hacer, y no depende del log. Bonus: el `6/6` de la `SchemaGovernance` ya cuenta `readyReplicas`, así que pasa a significar «en vivo» y no solo «arrancado» |
+
+Límite de C, dicho claro: el fichero dice «se ha puesto al día al arrancar», no «sigue sano». Si Kafka cae después, el
+pod sigue `Ready`. Un chequeo de salud de verdad (latido periódico) queda fuera de este paso.
+
+Descartado: un endpoint HTTP de salud en cada proceso (más código y un puerto por proceso para lo mismo); y en B,
+bajar los tiempos también en los procesos de la plataforma (no tienen el problema de la cola: cada uno es un proceso).
+
+#### 4. Cómo se probará
+
+| Prueba | Qué se espera |
+|---|---|
+| Tests unitarios: el fallo recordado de `Connection` y la `readinessProbe` de los `Deployment` generados | ✅ y los 193 de antes |
+| Volver a medir las líneas por minuto (A) | De miles a decenas por proceso |
+| Repetir la caída de `cdr` de §7.8 (B), con los 4 rollouts de `cdr` que hay | Los 4 con «sin conexión» en unos 10 s (antes, 30 s el primero); `bss` sin cambios; recuperación sola |
+| `wait-ready.sh` y la `SchemaGovernance` tras recrear los procesos (C) | Esperan a los seis en vivo; `6/6` solo cuando lo están |
+| `make lab-demo-k8s` y `make demo-up demo demo-down` | 7/7 y 5/5 |
+| Otro arranque en frío | Sin «Exhausted retries» y con los seis `Ready` |
+
+### 7.10 Paso 7.1: los flecos, lo hecho y cómo se ha probado (✅ 2026-12-09)
+
+#### Lo hecho
+
+| | Cambio |
+|---|---|
+| A | `cli/src/main/resources/simplelogger.properties`: `org.apache.kafka` e `io.confluent` en `warn`. Vale para los procesos y para el operador, que son el mismo jar |
+| B | `Governances.build`: `default.api.timeout.ms`, `request.timeout.ms` y `max.block.ms` a 10 s, solo en las conexiones del operador. `Connection.call` recuerda el último fallo de Kafka 10 s y en ese rato responde `NotReady` sin llamar; `snapshot`, `order` y el nuevo `groupsBySubject` pasan por ahí. `TopicReader` pide las particiones con el plazo de la conexión en vez de 30 s fijos |
+| C | `runtime/Readiness`: si existe `AVRO_READY_FILE`, cada proceso borra el fichero al arrancar (`Main`, solo en los seis modos de larga duración, no en las órdenes que se lanzan con `exec`) y lo crea al ponerse en vivo (`Loop.every` tras el primer ciclo bueno; el watcher tras el catch-up; el assessor al empezar a seguir). Los `Deployment` generados llevan la variable y una `readinessProbe` (`test -f /tmp/avro-ready`, cada 3 s); Compose, la variable y un `healthcheck` igual. `wait-ready.sh` ya no lee logs |
+| Docs | `docs/guia/03-recursos.md` (qué significa `componentsReady`), `docs/guia/05-rutas.md` (el reposo del Mac) |
+
+#### Las pruebas
+
+| Prueba | Resultado |
+|---|---|
+| Tests unitarios | ✅ 196 (193 + 3 del fallo recordado); el test de los manifiestos comprueba además la sonda y la variable |
+| Líneas de log por minuto (A), en `cdr` | ✅ `coordinator` de ~13.000 a 112 (su tabla de estado de cada ciclo); `notifier`, `lineage` y `topics` de 10.000-14.000 a 16-23; el operador de ~3.200 a 0 en reposo |
+| La sonda (C): se borran los pods de `watcher` y `coordinator` de `cdr` | ✅ Pods `0/1`; `wait-ready.sh` espera 2,5 s, hasta que el watcher escribe «En vivo» (17:37:05) y kubelet lo marca `Ready` (17:37:06) |
+| La caída de `cdr` (B), como en §7.8, pero con **6** `SchemaRollout` de `cdr` creados a la vez durante la caída | ✅ Los 6 con «sin conexión con el Kafka de cdr» **a los 11 s, todos a la vez**. Antes, el primero a los 30 s y los demás en cola detrás. La demostración 2 contra `bss` durante la caída: 18/18 en 1:39 |
+| La vuelta del broker de `cdr` (unos 5,5 min tras escalar Strimzi) | ✅ Los 6 pasan solos a `APPROVED` entre 6 y 11 s después de que el broker esté listo; 0 «Exhausted retries»; los procesos de `cdr` no se reinician y siguen con sus ciclos |
+| `make lab-demo-k8s` | ✅ 7/7, 101 comprobaciones. Tardó 24 min (ver abajo); sin el reposo del Mac, unos 9:40 |
+| `make demo-up demo demo-down` (Compose, con el `healthcheck`) | ✅ 5/5 en 4:48 |
+| Arranque en frío del lab, dos veces | ✅ 0 «Exhausted retries»; las dos `SchemaGovernance` `Ready` 6/6; la primera vez se encontró el falso positivo de abajo, la segunda (con el arreglo) `wait-ready.sh` esperó 122 s, justo hasta los «En vivo» |
+| La demostración 2 en `bss` y en `cdr` con el `wait-ready.sh` final | ✅ 18/18 y 18/18 |
+
+#### Lo que se encontró por el camino
+
+- **Un falso positivo de C en el arranque en frío.** Justo tras arrancar el nodo, el `status` de los `Deployment` es el
+  de antes de apagarlo (`readyReplicas: 1`) hasta que kubelet lo pone al día: `wait-ready.sh` dio por listos los dos
+  clusters a los 5 s. **Arreglo:** además del `status`, `kubectl exec deploy/<proceso> -- test -f /tmp/avro-ready`;
+  `exec` siempre llega al contenedor que corre ahora. El `status` sigue haciendo falta: durante una actualización, el
+  pod viejo aún tiene el fichero. En Compose no pasa: al reiniciarse, el contenedor vuelve a `starting`.
+- **El reposo del Mac congela el lab entero.** Las demostraciones tardaron 24 minutos en vez de 10. Los logs de todos
+  los pods (también etcd, kindnet y el apiserver) tenían dos huecos simultáneos de 11 y 4 minutos, y `pmset -g log`
+  los explica: el Mac, con batería, entró en reposo por inactividad justo entonces. Al despertar, todo siguió y no falló
+  ninguna comprobación. Para las ejecuciones largas: `caffeinate -i`.
+- **La `SchemaGovernance` sale en `Error` unos segundos en cada arranque en frío**, mientras el Schema Registry no
+  responde y no se pueden registrar los contratos (`PUT /config/…`). No se queda así: el reconciliador ya captura el
+  error y vuelve cada 5 s, y en cuanto responde el SR pasa a `Ready`. Es cosmético; se podría llamar `Progressing` con
+  el motivo.
+- **El `6/6` de una `SchemaGovernance` ya `Ready` se revisa cada minuto,** así que no refleja al momento que un proceso
+  se reinicia. La espera de las demostraciones no lo usa; para que fuera inmediato, el operador tendría que vigilar sus
+  `Deployment` (una fuente de eventos del SDK).
+- **La explicación del fallo de `wait-ready.sh` de §7.8** queda casi confirmada: con el log de miles de líneas por
+  minuto, kubelet lo rotaba cada pocos minutos. Ya no importa: la espera no lee logs.
+
+#### Qué queda
+
+- La sonda dice «se puso al día al arrancar», no «sigue sano»: un chequeo de salud con latido sigue fuera.
+- El `Error` cosmético del arranque y el `6/6` que se revisa cada minuto (arriba).
+- La caída de Kafka sigue sin estar en ninguna demostración: se repite a mano como en §7.8.
+- La primera ejecución real del CI, cuando se suba el repositorio.

@@ -5,6 +5,7 @@ import java.util.List;
 import io.github.pabloterrobav.avrorollout.runtime.Build;
 import io.github.pabloterrobav.avrorollout.runtime.Clients;
 import io.github.pabloterrobav.avrorollout.runtime.EventPublisher;
+import io.github.pabloterrobav.avrorollout.runtime.Readiness;
 import io.github.pabloterrobav.avrorollout.runtime.ProcessConfig;
 import io.github.pabloterrobav.avrorollout.watcher.Checkpoint;
 import io.github.pabloterrobav.avrorollout.watcher.Pipeline;
@@ -95,6 +96,7 @@ public final class WatcherProcess {
                 if (!caughtUp && !stopAtEnd && consumer.position(tp) >= end) {
                     caughtUp = true;
                     LOG.info("[{}] catch-up completo. En vivo.", cfg.cluster());
+                    Readiness.live();
                 }
             }
         }

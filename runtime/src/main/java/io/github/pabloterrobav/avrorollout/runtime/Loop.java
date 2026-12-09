@@ -28,6 +28,7 @@ public final class Loop {
         while (!stop[0]) {
             try {
                 cycle.run();
+                Readiness.live(); // tras el primer ciclo completo (los siguientes no cambian nada)
             } catch (RuntimeException e) {
                 System.err.println(name + ": ciclo fallido, se reintenta: " + e.getMessage());
             }

@@ -6,6 +6,7 @@ import io.github.pabloterrobav.avrorollout.check.EventMatcher;
 import io.github.pabloterrobav.avrorollout.runtime.FactsReader;
 import io.github.pabloterrobav.avrorollout.runtime.Loop;
 import io.github.pabloterrobav.avrorollout.runtime.ProcessConfig;
+import io.github.pabloterrobav.avrorollout.runtime.Readiness;
 import io.github.pabloterrobav.avrorollout.runtime.assessor.AssessorProcess;
 import io.github.pabloterrobav.avrorollout.runtime.check.AwaitProcess;
 import io.github.pabloterrobav.avrorollout.runtime.coordinator.CoordinatorProcess;
@@ -72,6 +73,11 @@ public final class Main {
             System.exit(2);
         }
         ProcessConfig cfg = ProcessConfig.load(Path.of(args[1]));
+        if (args[0].equals("run") || args[0].endsWith("-live")) {
+            // Los seis procesos de larga duración (no las órdenes ni las comprobaciones, que se lanzan con exec en el
+            // mismo contenedor): el fichero de «en vivo» de un arranque anterior no vale (docs/diario/08 §7.9)
+            Readiness.starting();
+        }
         switch (args[0]) {
             case "dump" -> dump(cfg);
             case "replay" -> replay(cfg);

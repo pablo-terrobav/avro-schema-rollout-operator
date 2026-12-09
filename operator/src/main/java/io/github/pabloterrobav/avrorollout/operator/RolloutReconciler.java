@@ -22,7 +22,6 @@ import io.github.pabloterrobav.avrorollout.rollout.RolloutReconciliation.Desired
 import io.github.pabloterrobav.avrorollout.rollout.RolloutReconciliation.Step;
 import io.github.pabloterrobav.avrorollout.rollout.RolloutRejectedException;
 import io.github.pabloterrobav.avrorollout.rollout.model.RolloutState;
-import io.github.pabloterrobav.avrorollout.runtime.lineage.LineageProcess;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -175,8 +174,7 @@ public class RolloutReconciler implements Reconciler<SchemaRollout>, Cleaner<Sch
     }
 
     private static List<String> observed(Governances.Connection conn, String subject) {
-        Set<String> groups = Governances.kafka(conn.cfg().cluster(), () -> LineageProcess.groupsBySubject(conn.cfg()))
-                .getOrDefault(subject, Set.of());
+        Set<String> groups = conn.groupsBySubject().getOrDefault(subject, Set.of());
         return List.copyOf(new TreeSet<>(groups));
     }
 

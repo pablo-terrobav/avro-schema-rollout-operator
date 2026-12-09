@@ -11,7 +11,9 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.apache.kafka.common.KafkaException;
 import io.github.pabloterrobav.avrorollout.operator.crd.Ref;
@@ -21,6 +23,7 @@ import io.github.pabloterrobav.avrorollout.rollout.model.RolloutProjection;
 import io.github.pabloterrobav.avrorollout.runtime.ProcessConfig;
 import io.github.pabloterrobav.avrorollout.runtime.Settings;
 import io.github.pabloterrobav.avrorollout.runtime.coordinator.CoordinatorProcess;
+import io.github.pabloterrobav.avrorollout.runtime.lineage.LineageProcess;
 import platform.schemaecosystem.v1.rolloutevents.RolloutEvent;
 
 /**
@@ -37,6 +40,13 @@ public final class Governances {
     public static final String OPERATOR_USER = "avro-operator";
     /** Cuánto vale la foto del estado de los rollouts antes de volver a leerla de Kafka. */
     private static final long SNAPSHOT_MILLIS = 2_000;
+    /**
+     * Cuánto espera el operador a Kafka en cada llamada (los clientes esperan por defecto 30-60 s). Las llamadas de un
+     * cluster van de una en una: con su Kafka caído, cada recurso esperaría en cola este tiempo (docs/diario/08 §7.9).
+     */
+    static final String KAFKA_TIMEOUT_MS = "10000";
+    /** Cuánto se recuerda que el Kafka de un cluster no responde: en ese rato, «sin conexión» sin volver a intentarlo. */
+    static final long FAILURE_MILLIS = 10_000;
 
     private final Path workDir;
     private final Map<String, Connection> connections = new ConcurrentHashMap<>();
@@ -64,7 +74,7 @@ public final class Governances {
         if (c != null && c.version.equals(g.getMetadata().getResourceVersion())) {
             return c;
         }
-        Connection fresh = new Connection(g.getMetadata().getResourceVersion(), build(k8s, g));
+        Connection fresh = new Connection(g.getMetadata().getResourceVersion(), build(k8s, g), System::currentTimeMillis);
         connections.put(key, fresh);
         return fresh;
     }
@@ -101,6 +111,10 @@ public final class Governances {
         Properties kafka = new Properties();
         kafka.put("bootstrap.servers", GovernanceManifests.bootstrap(g));
         kafka.put("security.protocol", "SSL");
+        // Solo en el operador: los procesos de la plataforma siguen con los tiempos por defecto
+        kafka.put("default.api.timeout.ms", KAFKA_TIMEOUT_MS);
+        kafka.put("request.timeout.ms", KAFKA_TIMEOUT_MS);
+        kafka.put("max.block.ms", KAFKA_TIMEOUT_MS);
         kafka.put("ssl.truststore.type", "PKCS12");
         kafka.put("ssl.truststore.location", write(dir.resolve("ca.p12"), data(ca, "ca.p12")).toString());
         kafka.put("ssl.truststore.password", text(ca, "ca.password"));
@@ -137,17 +151,24 @@ public final class Governances {
         }
     }
 
-    /** Un cluster: su configuración, sus órdenes (de una en una) y una foto reciente del estado de sus rollouts. */
+    /**
+     * Un cluster: su configuración, sus órdenes (de una en una), una foto reciente del estado de sus rollouts y, si su
+     * Kafka no responde, el recuerdo de ese fallo durante {@link #FAILURE_MILLIS}.
+     */
     public static final class Connection {
 
         private final String version;
         private final ProcessConfig cfg;
+        private final LongSupplier clock;
         private RolloutProjection snapshot;
         private long snapshotAt;
+        private NotReady failure;
+        private long failedAt;
 
-        Connection(String version, ProcessConfig cfg) {
+        Connection(String version, ProcessConfig cfg, LongSupplier clock) {
             this.version = version;
             this.cfg = cfg;
+            this.clock = clock;
         }
 
         public ProcessConfig cfg() {
@@ -156,9 +177,9 @@ public final class Governances {
 
         /** El estado de los rollouts: el de hace como mucho dos segundos, o recién leído de Kafka. */
         public synchronized RolloutProjection snapshot() {
-            long now = System.currentTimeMillis();
+            long now = clock.getAsLong();
             if (snapshot == null || now - snapshotAt > SNAPSHOT_MILLIS) {
-                snapshot = kafka(cfg.cluster(), () -> CoordinatorProcess.snapshot(cfg));
+                snapshot = call(() -> CoordinatorProcess.snapshot(cfg));
                 snapshotAt = now;
             }
             return snapshot;
@@ -171,9 +192,33 @@ public final class Governances {
         public synchronized List<RolloutEvent> order(RolloutOrder order, String key) {
             try {
                 // Repetir una orden es seguro: sus eventos tienen eventId determinista y no se publican dos veces
-                return kafka(cfg.cluster(), () -> CoordinatorProcess.order(cfg, order, Instant.now(), key));
+                return call(() -> CoordinatorProcess.order(cfg, order, Instant.now(), key));
             } finally {
                 snapshot = null;
+            }
+        }
+
+        /** Los consumer groups enlazados a cada subject, del lineage publicado. */
+        public synchronized Map<String, Set<String>> groupsBySubject() {
+            return call(() -> LineageProcess.groupsBySubject(cfg));
+        }
+
+        /**
+         * Una llamada a este Kafka ({@link Governances#kafka}). Si ha fallado hace menos de {@link #FAILURE_MILLIS},
+         * ni se intenta: los demás recursos del cluster, que esperan en cola, saben al momento que no hay conexión.
+         */
+        synchronized <T> T call(Supplier<T> kafkaCall) {
+            if (failure != null && clock.getAsLong() - failedAt < FAILURE_MILLIS) {
+                throw new NotReady(failure.getMessage());
+            }
+            try {
+                T result = kafka(cfg.cluster(), kafkaCall);
+                failure = null;
+                return result;
+            } catch (NotReady e) {
+                failure = e;
+                failedAt = clock.getAsLong();
+                throw e;
             }
         }
     }

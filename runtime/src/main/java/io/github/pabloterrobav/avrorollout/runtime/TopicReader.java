@@ -24,7 +24,8 @@ public final class TopicReader {
      * lo creó puede seguir leyendo en vivo desde donde se quedó. Devuelve cuántos registros leyó.
      */
     public static <V> int readToEnd(KafkaConsumer<String, V> consumer, String topic, Consumer<ConsumerRecord<String, V>> sink) {
-        List<TopicPartition> partitions = consumer.partitionsFor(topic, Duration.ofSeconds(30)).stream()
+        // Sin plazo propio: el de la conexión (default.api.timeout.ms; el operador lo baja, docs/diario/08 §7.9)
+        List<TopicPartition> partitions = consumer.partitionsFor(topic).stream()
                 .map(pi -> new TopicPartition(pi.topic(), pi.partition())).toList();
         consumer.assign(partitions);
         consumer.seekToBeginning(partitions);

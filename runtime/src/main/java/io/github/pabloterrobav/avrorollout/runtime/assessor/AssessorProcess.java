@@ -14,6 +14,7 @@ import io.github.pabloterrobav.avrorollout.rollout.model.RolloutLedger;
 import io.github.pabloterrobav.avrorollout.runtime.Build;
 import io.github.pabloterrobav.avrorollout.runtime.Clients;
 import io.github.pabloterrobav.avrorollout.runtime.EventPublisher;
+import io.github.pabloterrobav.avrorollout.runtime.Readiness;
 import io.github.pabloterrobav.avrorollout.runtime.ProcessConfig;
 import io.github.pabloterrobav.avrorollout.runtime.TopicReader;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -95,6 +96,7 @@ public final class AssessorProcess {
                 }
             }));
             System.out.println("en vivo: siguiendo " + cfg.factsTopic());
+            Readiness.live();
             try {
                 while (true) {
                     for (ConsumerRecord<String, SchemaFact> r : consumer.poll(Duration.ofSeconds(1))) {

@@ -79,6 +79,9 @@ la vez: el mismo subject salvo el prefijo, los mismos consumer groups y el mismo
 comprueba que los rollouts, los acks y los avisos no se mezclan, y que quitar la plataforma de uno no toca la del otro.
 Con las dos plataformas, el nodo de kind usa unos 5 GB.
 
+Si el Mac se duerme, el lab se congela entero y sigue al despertar: las demostraciones aguantan, pero tardan lo que
+dure el reposo. En una ejecución larga, `caffeinate -i make lab-demo-k8s` lo evita.
+
 **Qué ver:**
 
 ```bash

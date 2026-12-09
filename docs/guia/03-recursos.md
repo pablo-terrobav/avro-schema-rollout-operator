@@ -61,7 +61,7 @@ spec:
 | Campo del `status` | Qué dice |
 |---|---|
 | `phase` | `Progressing`, `Ready` o `Error` |
-| `componentsReady` | Procesos listos, como `6/6`; `components` los detalla (proceso → listos/deseados) |
+| `componentsReady` | Procesos listos, como `6/6`; `components` los detalla (proceso → listos/deseados). Listo = se ha puesto al día al arrancar (su `readinessProbe`); no dice que siga sano. Con la fase `Ready`, el operador lo revisa cada minuto |
 | `contracts` | Subject de cada contrato → su schema id |
 | `message`, `conditions` | Condición `Ready` y, si falla, por qué |
 

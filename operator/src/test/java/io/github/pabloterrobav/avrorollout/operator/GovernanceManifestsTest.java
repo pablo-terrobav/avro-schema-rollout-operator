@@ -55,6 +55,12 @@ class GovernanceManifestsTest {
                     .findFirst().orElseThrow().getSecret().getSecretName());
             assertEquals("/config/bss.properties", pod.getContainers().get(0).getArgs().get(1));
             assertEquals("Recreate", d.getSpec().getStrategy().getType());
+            // «Ready» solo cuando el proceso se ha puesto al día: lo escribe en el fichero que mira la sonda (§7.9)
+            var c = pod.getContainers().get(0);
+            assertEquals(List.of("test", "-f", GovernanceManifests.READY_FILE),
+                    c.getReadinessProbe().getExec().getCommand());
+            assertTrue(c.getEnv().stream().anyMatch(e -> e.getName().equals("AVRO_READY_FILE")
+                    && e.getValue().equals(GovernanceManifests.READY_FILE)));
         }
         var notifier = ds.get(3).getSpec().getTemplate().getSpec();
         assertTrue(notifier.getVolumes().stream().anyMatch(v -> v.getName().equals("outbox")));
