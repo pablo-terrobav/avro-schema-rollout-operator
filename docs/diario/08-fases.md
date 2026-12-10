@@ -22,7 +22,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
-| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); paso 8.1 hecho el 2026-12-10 |
+| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); pasos 8.1 y 8.2 hechos el 2026-12-10 |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2058,3 +2058,45 @@ nuevas.
 - El historial era una copia manual que nada comprobaba, y se había quedado atrás en tres familias.
 - Un `mvn test` sin `clean` justo después de cambiar el contrato falló en `core` con `NoClassDefFoundError:
   SchemaAssessment` (clases compiladas desfasadas); con `clean`, bien. Tras cambiar un `.avsc`, mejor `mvn clean`.
+
+### 8.13 Paso 8.2: la base y el suelo en un instante (✅ 2026-12-10)
+
+**Lo que se hizo** (solo `core`; nadie lo usa todavía, eso es el paso 8.3):
+
+- **La base de los lectores:** `RolloutCoverage.lastCompleted(subject, at)`, implementado en `RolloutLedger`. Devuelve
+  el rollout `COMPLETED` **hasta ese instante, incluido**, con la versión más alta (la base solo sube), con su
+  `rolloutId`. La versión sale del propio `ROLLOUT_COMPLETED` (lleva `version`). Abiertos, `ROLLED_BACK` y `CANCELLED`
+  no cuentan.
+- **El suelo del wire:** clase nueva `WireTimeline` (paquete `assessor`), un fold de `SCHEMA_ID_FIRST_SEEN` y
+  `SCHEMA_ID_RETIRED`. Cada schema id de cada tenant tiene intervalos de presencia: desde `firstSeenAt` (el timestamp
+  del mensaje más antiguo visto) hasta el `occurredAt` de la retirada. `floorAt(subject, at)` da la versión más baja
+  presente en ese instante, de todos los tenants. Un id que vuelve a aparecer abre otro intervalo; los ids sin versión
+  (contratos ajenos) no cuentan. El motor la consultará por una interfaz, `WireTimeline.Floors`, como hace con
+  `RolloutCoverage`.
+
+**Decisiones de implementación:**
+
+- **Un topic vacío o borrado cuenta como «sin datos del wire»**, y la mitad de los datos usará todas las vivas
+  (§8.5). Es lo prudente: que no haya mensajes en el topic no prueba que no queden en otro sitio.
+- **De paso, un arreglo en el `RolloutLedger`:** si un `COMPLETED` llegaba antes que su `APPROVED` (orden de llegada
+  distinto), el intervalo se cerraba pero se perdía que fue `COMPLETED`, y con ello `readyRollout` dejaba de valer tras
+  el cierre. Ahora se guarda el evento entero y se cierra igual en los dos órdenes.
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| `WireTimelineTest` (6), con hechos generados por el sampler real (`WireProjection.observe`): sin hechos; el suelo desde el primer mensaje; la retirada sube el suelo desde ese instante y no cambia el pasado; varios tenants y un id ajeno; un id que reaparece; un topic borrado | ✅ 6/6 |
+| `RolloutLedgerTest` (5): sin completados; la base desde el instante del `COMPLETED`; revertido y cancelado no cuentan; la base sube con cada rollout; `COMPLETED` antes que `APPROVED` | ✅ 5/5 |
+| Todo el proyecto, `mvn clean test` | ✅ 213 tests (202 + 11) |
+
+**Lo encontrado:**
+
+- `mvn -pl core test` a secas no funciona: el pom padre no está instalado en `~/.m2`. Hay que ir por el reactor:
+  `mvn -pl core -am test -Dtest=… -Dsurefire.failIfNoSpecifiedTests=false`. Un `install` de prueba dejó artefactos en
+  `~/.m2`, ya borrados.
+- **Lo que queda para el 8.3 (§8.9):** al arrancar, el assessor tendrá que cargar `WireTimeline` con **todos** los
+  hechos del wire antes de clasificar los del SR, como ya hace con el `RolloutLedger`. En vivo queda una ventana
+  pequeña: un hecho del wire con un instante anterior al registro que todavía no se ha leído cuando se clasifica.
+  Solo podría bajar el suelo si es de una versión vieja, lo que es raro: los mensajes nuevos suelen ser de versiones
+  recientes.

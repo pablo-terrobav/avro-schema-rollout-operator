@@ -22,5 +22,18 @@ public interface RolloutCoverage {
         return Optional.empty();
     }
 
+    /** Un rollout completado: el que movió la base de los lectores (docs/diario/08 §8.4). */
+    record Completed(String rolloutId, int version) {
+    }
+
+    /**
+     * La base de los lectores en {@code at}: el rollout {@code COMPLETED} antes de ese instante con la versión más
+     * alta (la base solo sube). Certifica que nadie lee ya con una versión anterior a la suya. {@code ROLLED_BACK},
+     * {@code CANCELLED} y un rollout aún abierto no cuentan.
+     */
+    default Optional<Completed> lastCompleted(String subjectName, Instant at) {
+        return Optional.empty();
+    }
+
     RolloutCoverage NONE = (subject, at) -> Optional.empty();
 }
