@@ -152,7 +152,7 @@ lab (sin seguir los logs), y el CI lo guarda como artefacto. En local sirve igua
 
 **Dónde tocar:** una regla nueva va en `core` (`assessor/`) y no cambia el contrato, porque `ruleId` es abierto. Un
 tipo de evento nuevo es una ranura y un símbolo nuevos en el `.avsc` ([4](04-contratos.md#las-convenciones)) y una
-copia en `contract/history/` al registrarlo. Una orden nueva del operador pasa por `RolloutReconciliation`.
+copia en `contract/history/` (si falta, `ContractHistoryTest` lo dice y da el nombre). Una orden nueva del operador pasa por `RolloutReconciliation`.
 
 ---
 

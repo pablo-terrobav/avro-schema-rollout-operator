@@ -271,6 +271,105 @@
               ],
               "default": null,
               "doc": "rolloutId del rollout aprobado que cubría este cambio cuando ocurrió (D-88). Null = sin rollout. Añadido en la v3 del contrato."
+            },
+            {
+              "name": "vsInUse",
+              "type": [
+                "null",
+                {
+                  "type": "record",
+                  "name": "InUseComparison",
+                  "doc": "Frente a lo que está en uso (C-2, docs/diario/08 §8): dos mitades con conjuntos de versiones distintos. Es la comparación con la que deciden las reglas; vsLive y vsAll se siguen publicando como información.",
+                  "fields": [
+                    {
+                      "name": "changeClass",
+                      "type": "ChangeClassification",
+                      "doc": "Las dos mitades combinadas: readers compatible = FORWARD, data compatible = BACKWARD."
+                    },
+                    {
+                      "name": "readers",
+                      "doc": "Lectores viejos leyendo los datos nuevos (la mitad FORWARD): desde la base hasta la versión anterior.",
+                      "type": {
+                        "type": "record",
+                        "name": "InUseHalf",
+                        "fields": [
+                          {
+                            "name": "basis",
+                            "type": {
+                              "type": "enum",
+                              "name": "InUseBasis",
+                              "symbols": [
+                                "UNKNOWN",
+                                "ALL_LIVE",
+                                "COMPLETED_ROLLOUT",
+                                "WIRE_FLOOR"
+                              ],
+                              "default": "UNKNOWN"
+                            },
+                            "doc": "De dónde sale fromVersion. readers: COMPLETED_ROLLOUT (el último rollout COMPLETED del subject) o ALL_LIVE (sin ninguno). data: WIRE_FLOOR (el suelo del wire) o ALL_LIVE (sin datos del wire)."
+                          },
+                          {
+                            "name": "fromVersion",
+                            "type": [
+                              "null",
+                              "int"
+                            ],
+                            "default": null,
+                            "doc": "La versión más antigua que entra en la comparación. Null si no había ninguna anterior."
+                          },
+                          {
+                            "name": "rolloutId",
+                            "type": [
+                              "null",
+                              "string"
+                            ],
+                            "default": null,
+                            "doc": "Con basis COMPLETED_ROLLOUT: el rollout que movió la base."
+                          },
+                          {
+                            "name": "comparedWith",
+                            "type": {
+                              "type": "array",
+                              "items": "int"
+                            },
+                            "default": []
+                          },
+                          {
+                            "name": "skippedVersions",
+                            "type": {
+                              "type": "array",
+                              "items": "int"
+                            },
+                            "default": [],
+                            "doc": "Versiones que no se pudieron comparar por no tener esquema legible en los hechos."
+                          },
+                          {
+                            "name": "compatible",
+                            "type": "boolean",
+                            "doc": "true si la versión nueva es compatible en este sentido con todas las de comparedWith (también si no había ninguna)."
+                          },
+                          {
+                            "name": "reasons",
+                            "type": {
+                              "type": "array",
+                              "items": "string"
+                            },
+                            "default": [],
+                            "doc": "Motivos de incompatibilidad, con versión y ruta dentro del esquema."
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "data",
+                      "type": "InUseHalf",
+                      "doc": "Lectores nuevos leyendo los mensajes que quedan en el topic (la mitad BACKWARD): desde el suelo del wire hasta la versión anterior; incluye versiones borradas si aún tienen mensajes."
+                    }
+                  ]
+                }
+              ],
+              "default": null,
+              "doc": "Añadido en la v5 del contrato. Null en las evaluaciones anteriores: quien lo lea usa vsLive en su lugar."
             }
           ]
         }

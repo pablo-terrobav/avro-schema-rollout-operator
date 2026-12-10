@@ -17,7 +17,9 @@ archivo, otro proceso).
 | Comunicación | `notifications` | `bss.platform.notifications.v1` | notifier | `rolloutId` | 90 días |
 
 Los esquemas están en [`contract/avro/`](../../contract/avro/), y cada versión registrada se guarda en
-[`contract/history/`](../../contract/history/). El módulo `contract` genera las clases Java.
+[`contract/history/`](../../contract/history/). El módulo `contract` genera las clases Java, y su test
+`ContractHistoryTest` comprueba, sin Schema Registry, que cada contrato tiene su copia al día y que una versión anterior
+puede leer el actual (lo que exige `FORWARD_TRANSITIVE`).
 
 ## Las convenciones
 

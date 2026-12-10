@@ -22,7 +22,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
-| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 📐 Diseño acordado (2026-12-10), sin código |
+| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); paso 8.1 hecho el 2026-12-10 |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2025,3 +2025,36 @@ nuevas.
 | 4 | `SOFT_DELETE_BYPASS` solo cuenta las versiones borradas por encima de la base |
 | 5 | Un campo nuevo `vsInUse`, con las dos mitades y su `basis`; `vsLive` y `vsAll` siguen publicándose y dejan de decidir |
 | 6 | Las piezas de los participantes (`RETIRING`, el group nuevo en `READY`, `OBJECTION`) van a la fase 7 (§7.11); esta fase solo toca el assessor y el contrato de `assessments` |
+
+### 8.12 Paso 8.1: el contrato (✅ 2026-12-10)
+
+**Lo que se hizo:**
+
+- **`vsInUse` en `assessments.avsc`** (la v5), como en §8.7: `["null", InUseComparison]` con default `null`, al final de
+  `SchemaChangeClassified`. `InUseComparison` lleva `changeClass` (el enum de siempre) y dos mitades, `readers` y
+  `data`, del mismo tipo `InUseHalf`: `basis` (enum `InUseBasis`: `UNKNOWN`, `ALL_LIVE`, `COMPLETED_ROLLOUT`,
+  `WIRE_FLOOR`), `fromVersion`, `rolloutId`, `comparedWith`, `skippedVersions`, `compatible` y `reasons`. Copia en
+  `contract/history/assessments.v1-value.5.avsc`. Nadie lo rellena todavía: eso es el paso 8.3.
+- **Un test del historial, `ContractHistoryTest`** (módulo `contract`, el primero que tiene). Por cada contrato de
+  `contract/avro/`: que tenga copias en `history/` numeradas sin huecos desde la 1, que la última sea idéntica al
+  actual (si no, dice qué fichero crear), y que **cada** versión anterior, como lector, pueda leer el actual (Avro
+  `SchemaCompatibility`): lo que exige `FORWARD_TRANSITIVE` al registrar, comprobado sin Schema Registry.
+- **El historial, completado:** faltaba la copia de la v4 de `schemafacts` (la de `schemaText`, D-75) y no había
+  ninguna de `notifications` ni de `topicfacts` (v1, la única que han tenido).
+- Guía: una línea en `04-contratos.md` y otra en `05-rutas.md` sobre el test.
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| El test, con el historial tal como estaba | ❌ 3 de 6, justo los tres huecos: `notifications` y `topicfacts` sin copia; `schemafacts` con la copia pendiente (pide `schemafacts.v1-value.4.avsc`) |
+| Con el historial completado | ✅ 6/6 |
+| Con `vsInUse` y sin su copia | ❌ pide `assessments.v1-value.5.avsc` |
+| Prueba en negativo (temporal y deshecha): quitar el campo obligatorio `header` de `topicfacts` | ❌ `READER_FIELD_MISSING_DEFAULT_VALUE` en `/fields/0` frente a la v1: detecta lo que rechazaría el SR |
+| Todo el proyecto, `mvn clean test` | ✅ 202 tests (196 + 6) |
+
+**Lo encontrado:**
+
+- El historial era una copia manual que nada comprobaba, y se había quedado atrás en tres familias.
+- Un `mvn test` sin `clean` justo después de cambiar el contrato falló en `core` con `NoClassDefFoundError:
+  SchemaAssessment` (clases compiladas desfasadas); con `clean`, bien. Tras cambiar un `.avsc`, mejor `mvn clean`.

@@ -1,0 +1,538 @@
+{
+  "type": "record",
+  "name": "SchemaAssessment",
+  "namespace": "platform.schemaecosystem.v1.assessments",
+  "doc": "Evaluación derivada de los hechos de schemafacts (docs/04-contrato-eventos-dominio.md §1 y §7, familia 'assessments'). Un juicio, no un hecho: se puede recalcular si cambian las reglas (rulesetVersion forma parte del eventId). Patrón 'sobre con ranuras opcionales': exactamente una ranura no nula, la que indica header.eventType. Gobernado en FORWARD_TRANSITIVE: solo se añaden ranuras [null, X] con default null y símbolos de enum (todos los enums llevan default).",
+  "fields": [
+    {
+      "name": "header",
+      "type": {
+        "type": "record",
+        "name": "EventHeader",
+        "fields": [
+          {
+            "name": "eventId",
+            "type": "string",
+            "doc": "UUIDv5 determinista de <cluster>/assess/<rulesetVersion>/<eventId del hecho>/<tipo>[/<ruleId>|/v<versión>]."
+          },
+          {
+            "name": "eventType",
+            "type": {
+              "type": "enum",
+              "name": "AssessmentType",
+              "symbols": [
+                "UNKNOWN",
+                "SCHEMA_CHANGE_CLASSIFIED",
+                "POLICY_VIOLATION_DETECTED",
+                "COMPAT_WINDOW_CLOSED",
+                "SUBJECT_FLOOR_CHANGED"
+              ],
+              "default": "UNKNOWN"
+            }
+          },
+          {
+            "name": "occurredAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            },
+            "doc": "Momento del hecho evaluado (no de la evaluación)."
+          },
+          {
+            "name": "observedAt",
+            "type": {
+              "type": "long",
+              "logicalType": "timestamp-millis"
+            },
+            "doc": "Momento en que el motor produjo la evaluación."
+          },
+          {
+            "name": "source",
+            "type": {
+              "type": "record",
+              "name": "EventSource",
+              "fields": [
+                {
+                  "name": "component",
+                  "type": "string"
+                },
+                {
+                  "name": "instance",
+                  "type": "string",
+                  "doc": "Cluster evaluado (bss, cdr, corp)."
+                },
+                {
+                  "name": "version",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          {
+            "name": "sourcePosition",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null,
+            "doc": "Se copia del hecho evaluado: procedencia en la fuente original (p. ej. _schemas@bss:0:17)."
+          },
+          {
+            "name": "correlationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "causationId",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null,
+            "doc": "eventId del hecho que causó la evaluación."
+          }
+        ]
+      }
+    },
+    {
+      "name": "subjectRef",
+      "doc": "Referencia canónica al contrato. domain/subject/majorVersion son null si el subject no sigue la nomenclatura o si la evaluación es global.",
+      "type": {
+        "type": "record",
+        "name": "SubjectRef",
+        "fields": [
+          {
+            "name": "cluster",
+            "type": "string"
+          },
+          {
+            "name": "domain",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "subject",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          },
+          {
+            "name": "majorVersion",
+            "type": [
+              "null",
+              "string"
+            ],
+            "default": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "subjectName",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "basedOn",
+      "type": {
+        "type": "array",
+        "items": "string"
+      },
+      "default": [],
+      "doc": "eventIds de los hechos en los que se apoya la evaluación: hace el juicio auditable y recalculable."
+    },
+    {
+      "name": "rulesetVersion",
+      "type": "string",
+      "doc": "Versión de las reglas aplicadas."
+    },
+    {
+      "name": "schemaChangeClassified",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "SchemaChangeClassified",
+          "fields": [
+            {
+              "name": "version",
+              "type": "int"
+            },
+            {
+              "name": "schemaId",
+              "type": [
+                "null",
+                "int"
+              ],
+              "default": null
+            },
+            {
+              "name": "contentFingerprint",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null
+            },
+            {
+              "name": "fromSnapshot",
+              "type": "boolean",
+              "default": false,
+              "doc": "true si la versión sale de una foto STATE_OBSERVED: la historia de los hard deletes se perdió y 'vsPrevious' puede ser NO_BASELINE aunque hubiera una anterior."
+            },
+            {
+              "name": "compatibilityInForce",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null,
+              "doc": "Compatibilidad efectiva del subject cuando se registró: la del subject, si no la global, si no el default del ruleset."
+            },
+            {
+              "name": "vsPrevious",
+              "doc": "Frente a la versión viva inmediatamente anterior: lo que compara el SR con una compatibilidad no transitiva.",
+              "type": {
+                "type": "record",
+                "name": "Comparison",
+                "fields": [
+                  {
+                    "name": "changeClass",
+                    "type": {
+                      "type": "enum",
+                      "name": "ChangeClassification",
+                      "symbols": [
+                        "UNKNOWN",
+                        "NO_BASELINE",
+                        "FULL",
+                        "BACKWARD_ONLY",
+                        "FORWARD_ONLY",
+                        "BREAKING"
+                      ],
+                      "default": "UNKNOWN"
+                    },
+                    "doc": "NO_BASELINE = no había nada con lo que comparar (no es FULL). UNKNOWN = no se pudo evaluar (hecho sin schemaText, anterior a la v4 del contrato de hechos)."
+                  },
+                  {
+                    "name": "comparedWith",
+                    "type": {
+                      "type": "array",
+                      "items": "int"
+                    },
+                    "default": []
+                  },
+                  {
+                    "name": "skippedVersions",
+                    "type": {
+                      "type": "array",
+                      "items": "int"
+                    },
+                    "default": [],
+                    "doc": "Versiones que no se pudieron comparar por no tener esquema legible en los hechos."
+                  },
+                  {
+                    "name": "reasons",
+                    "type": {
+                      "type": "array",
+                      "items": "string"
+                    },
+                    "default": [],
+                    "doc": "Motivos de incompatibilidad, con versión y ruta dentro del esquema."
+                  }
+                ]
+              }
+            },
+            {
+              "name": "vsLive",
+              "type": "Comparison",
+              "doc": "Frente a todas las versiones vivas (no borradas)."
+            },
+            {
+              "name": "vsAll",
+              "type": "Comparison",
+              "doc": "Frente a todas las versiones conocidas, incluidas las soft-deleted. Si difiere de vsLive, un borrado cambió el resultado."
+            },
+            {
+              "name": "coordinatedByRollout",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null,
+              "doc": "rolloutId del rollout aprobado que cubría este cambio cuando ocurrió (D-88). Null = sin rollout. Añadido en la v3 del contrato."
+            },
+            {
+              "name": "vsInUse",
+              "type": [
+                "null",
+                {
+                  "type": "record",
+                  "name": "InUseComparison",
+                  "doc": "Frente a lo que está en uso (C-2, docs/diario/08 §8): dos mitades con conjuntos de versiones distintos. Es la comparación con la que deciden las reglas; vsLive y vsAll se siguen publicando como información.",
+                  "fields": [
+                    {
+                      "name": "changeClass",
+                      "type": "ChangeClassification",
+                      "doc": "Las dos mitades combinadas: readers compatible = FORWARD, data compatible = BACKWARD."
+                    },
+                    {
+                      "name": "readers",
+                      "doc": "Lectores viejos leyendo los datos nuevos (la mitad FORWARD): desde la base hasta la versión anterior.",
+                      "type": {
+                        "type": "record",
+                        "name": "InUseHalf",
+                        "fields": [
+                          {
+                            "name": "basis",
+                            "type": {
+                              "type": "enum",
+                              "name": "InUseBasis",
+                              "symbols": [
+                                "UNKNOWN",
+                                "ALL_LIVE",
+                                "COMPLETED_ROLLOUT",
+                                "WIRE_FLOOR"
+                              ],
+                              "default": "UNKNOWN"
+                            },
+                            "doc": "De dónde sale fromVersion. readers: COMPLETED_ROLLOUT (el último rollout COMPLETED del subject) o ALL_LIVE (sin ninguno). data: WIRE_FLOOR (el suelo del wire) o ALL_LIVE (sin datos del wire)."
+                          },
+                          {
+                            "name": "fromVersion",
+                            "type": [
+                              "null",
+                              "int"
+                            ],
+                            "default": null,
+                            "doc": "La versión más antigua que entra en la comparación. Null si no había ninguna anterior."
+                          },
+                          {
+                            "name": "rolloutId",
+                            "type": [
+                              "null",
+                              "string"
+                            ],
+                            "default": null,
+                            "doc": "Con basis COMPLETED_ROLLOUT: el rollout que movió la base."
+                          },
+                          {
+                            "name": "comparedWith",
+                            "type": {
+                              "type": "array",
+                              "items": "int"
+                            },
+                            "default": []
+                          },
+                          {
+                            "name": "skippedVersions",
+                            "type": {
+                              "type": "array",
+                              "items": "int"
+                            },
+                            "default": [],
+                            "doc": "Versiones que no se pudieron comparar por no tener esquema legible en los hechos."
+                          },
+                          {
+                            "name": "compatible",
+                            "type": "boolean",
+                            "doc": "true si la versión nueva es compatible en este sentido con todas las de comparedWith (también si no había ninguna)."
+                          },
+                          {
+                            "name": "reasons",
+                            "type": {
+                              "type": "array",
+                              "items": "string"
+                            },
+                            "default": [],
+                            "doc": "Motivos de incompatibilidad, con versión y ruta dentro del esquema."
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "data",
+                      "type": "InUseHalf",
+                      "doc": "Lectores nuevos leyendo los mensajes que quedan en el topic (la mitad BACKWARD): desde el suelo del wire hasta la versión anterior; incluye versiones borradas si aún tienen mensajes."
+                    }
+                  ]
+                }
+              ],
+              "default": null,
+              "doc": "Añadido en la v5 del contrato. Null en las evaluaciones anteriores: quien lo lea usa vsLive en su lugar."
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "policyViolation",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "PolicyViolation",
+          "fields": [
+            {
+              "name": "ruleId",
+              "type": "string",
+              "doc": "Abierto a propósito: añadir una regla no cambia el contrato."
+            },
+            {
+              "name": "severity",
+              "type": {
+                "type": "enum",
+                "name": "Severity",
+                "symbols": [
+                  "UNKNOWN",
+                  "INFO",
+                  "WARNING",
+                  "CRITICAL"
+                ],
+                "default": "UNKNOWN"
+              }
+            },
+            {
+              "name": "message",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": [
+                "null",
+                "int"
+              ],
+              "default": null
+            },
+            {
+              "name": "details",
+              "type": {
+                "type": "map",
+                "values": "string"
+              },
+              "default": {}
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "compatWindowClosed",
+      "doc": "Una ventana de compatibilidad fuera de política (p. ej. BACKWARD para una excepción coordinada) se abrió y se ha cerrado: cuánto duró y qué se registró dentro. Añadida en la v2 del contrato.",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "CompatWindowClosed",
+          "fields": [
+            {
+              "name": "openedAt",
+              "type": {
+                "type": "long",
+                "logicalType": "timestamp-millis"
+              }
+            },
+            {
+              "name": "closedAt",
+              "type": {
+                "type": "long",
+                "logicalType": "timestamp-millis"
+              }
+            },
+            {
+              "name": "durationMs",
+              "type": "long"
+            },
+            {
+              "name": "compatibility",
+              "type": "string",
+              "doc": "Compatibilidad en vigor durante la ventana (la última, si cambió dentro de ella)."
+            },
+            {
+              "name": "versionsRegistered",
+              "type": {
+                "type": "array",
+                "items": "int"
+              },
+              "default": [],
+              "doc": "Versiones registradas mientras estuvo abierta."
+            },
+            {
+              "name": "openedByEventId",
+              "type": "string",
+              "doc": "eventId del hecho que la abrió."
+            },
+            {
+              "name": "coordinatedByRollout",
+              "type": [
+                "null",
+                "string"
+              ],
+              "default": null,
+              "doc": "rolloutId del rollout aprobado que cubría este cambio cuando ocurrió (D-88). Null = sin rollout. Añadido en la v3 del contrato."
+            }
+          ]
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "subjectFloorChanged",
+      "type": [
+        "null",
+        {
+          "type": "record",
+          "name": "SubjectFloorChanged",
+          "fields": [
+            {
+              "name": "previousFloor",
+              "type": [
+                "null",
+                "int"
+              ],
+              "default": null,
+              "doc": "Versión viva más baja en el wire antes del cambio; null = no se conocía."
+            },
+            {
+              "name": "newFloor",
+              "type": [
+                "null",
+                "int"
+              ],
+              "default": null,
+              "doc": "Versión viva más baja en el wire ahora; null = no queda ninguna observada."
+            },
+            {
+              "name": "reason",
+              "type": "string",
+              "doc": "FIRST_OBSERVATION | RETIRED_FROM_WIRE | VERSION_APPEARED"
+            },
+            {
+              "name": "liveVersions",
+              "type": {
+                "type": "array",
+                "items": "int"
+              },
+              "default": [],
+              "doc": "Versiones con schema ids vigentes en el wire."
+            }
+          ]
+        }
+      ],
+      "default": null,
+      "doc": "El suelo real del subject (versión más antigua que aún se puede encontrar en los topics de tenant) cambió. Se deduce de SCHEMA_ID_FIRST_SEEN/RETIRED de lineagefacts. Añadido en la v4."
+    }
+  ]
+}
