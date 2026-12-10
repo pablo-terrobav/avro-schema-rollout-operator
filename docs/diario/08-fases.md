@@ -22,6 +22,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
+| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 📐 Diseño acordado (2026-12-10), sin código |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -1522,7 +1523,8 @@ evaluaciones del assessor, que no tienen rollout, van como mensajes sueltos, con
   espera creciente con `429` y `5xx`, el destino concreto guardado en `REQUESTED`, y los fallos visibles en el `status`
   del `SchemaRollout` y en el canal de plataforma.
 - **Contrato y operador:** una confirmación nueva, `OBJECTION` (oponerse de forma provisional, con motivo; no bloquea
-  READY); comprobar el namespace de cada ack; una ventana de vigilancia por consumidor; un recordatorio si el productor
+  READY; confirmado el 2026-12-10, §7.11); la dispensa con motivo `RETIRING` y el consumer group nuevo en `READY`
+  (§7.11); comprobar el namespace de cada ack; una ventana de vigilancia por consumidor; un recordatorio si el productor
   no libera; la cancelación automática de un rollout vencido; reutilizar confirmaciones al reintentar un rollout
   revertido con el mismo esquema.
 - **Varios clusters de Kafka con un operador por entorno:** el operador ya admite varios `SchemaGovernance`, pero solo
@@ -1544,8 +1546,8 @@ evaluaciones del assessor, que no tienen rollout, van como mensajes sueltos, con
 
 - **Entregar nosotros o solo publicar** el topic `notifications` y que otro entregue (por ejemplo, Kafka Connect). Todo
   lo hablado apunta a entregar nosotros, pero se decidirá en una fase propia sobre la evolución del notifier.
-- La vigilancia más estricta de dispensados y objetores; los festivos y la zona horaria; el límite tras el que se
-  cancela un rollout vencido; si una objeción bloquea hasta la fecha D; reabrir el ticket ante una anomalía; sacar el
+- La vigilancia más estricta de dispensados y objetores (los umbrales; la de `RETIRING` ya está decidida, §7.11); los festivos y la zona horaria; el límite tras el que se
+  cancela un rollout vencido; reabrir el ticket ante una anomalía; sacar el
   dominio del namespace donde corre el consumidor; botones en el chat (exigen exponer el operador).
 
 ### 7.7 Paso 7.1: varios clusters de Kafka con un solo operador (diseño, 2026-12-01)
@@ -1841,3 +1843,185 @@ bajar los tiempos también en los procesos de la plataforma (no tienen el proble
 - El `Error` cosmético del arranque y el `6/6` que se revisa cada minuto (arriba).
 - La caída de Kafka sigue sin estar en ninguna demostración: se repite a mano como en §7.8.
 - La primera ejecución real del CI, cuando se suba el repositorio.
+
+### 7.11 Los participantes que se quedan atrás (decisiones, 2026-12-10)
+
+> Acordado el 2026-12-10, al hablar de C-2 (fase 8). Sin código: se implementa en el paso 7.6, junto con `OBJECTION`.
+
+**El punto de partida.** En un cambio BACKWARD los consumidores **tienen que ir primero**: un lector con la versión
+vieja no puede leer los mensajes nuevos. Un consumidor que se queda atrás (objetor, dispensado o que confirmó en
+falso) **se rompe en el momento de liberar**, no más tarde. En FORWARD, en cambio, quedarse atrás es legítimo.
+
+| # | Decisión |
+|---|---|
+| 1 | **`OBJECTION` no bloquea `READY`**, tampoco hasta la fecha D: si el resto ha adoptado el cambio, el productor puede liberar. Se confirma la respuesta provisional de P4.6. El objetor que siga con la versión vieja se rompe al liberar: por eso su objeción va destacada en el «listo», se avisa a plataforma y se le vigila tras liberar |
+| 2 | **La dispensa lleva un motivo cerrado**, además de la justificación: `RETIRING` (deja de leer el topic antes de liberar) u `OTHER` |
+| 3 | **`RETIRING` se vigila antes y al liberar:** en `READY`, si su group sigue leyendo, el «listo para liberar» lo destaca; si sigue leyendo cuando el wire ve la versión nueva, anomalía **CRITICAL** inmediata, sin esperar al lag. Con `OTHER` y con los objetores, la vigilancia de hoy (lag y group vinculado): un objetor puede haberse actualizado sin retirar la objeción, así que «sigue leyendo» no prueba nada |
+| 4 | **Un consumer group nuevo en `READY` se añade como participante sin quitar `READY`** (opción b): se le avisa al momento, el productor lo ve destacado en el «listo» y tras liberar se le vigila como a los demás. No bloquea, por coherencia con la decisión 1 y para que un group de prueba no frene un rollout. Cierra el límite de `docs/05` §6p |
+
+**Lo que cambia de significado:** `READY` pasa a querer decir «todos los que había al anunciar han confirmado o han
+sido dispensados»; la guía (`02-como-funciona.md`) tendrá que explicarlo.
+
+**Lo que no cambia:** `NOT_AFFECTED` sigue siendo un tipo de **confirmación** (acuerdo A-3: no deserializa el
+contenido), no un motivo de dispensa; y `DECLARED` es para lectores sin esquema fijo, no un «confíen en mí», así que no se
+exige `VERIFIED` en ninguna política.
+
+---
+
+## Fase 8: comparar con lo que está en uso (C-2) (📐 diseño acordado, 2026-12-10)
+
+> Diseño debatido y acordado el 2026-12-10. Sin código todavía. Cuando se haga, los resultados irán en una sección
+> aparte, con lo encontrado y lo arreglado.
+
+### 8.1 Objetivo
+
+C-2 quedó abierta en la fase 2 (§2.7, §2.10): ¿deben las reglas del assessor seguir decidiendo con `vsLive`, la
+comparación con **todas** las versiones vivas del Schema Registry? Es el mismo exceso que nos hizo quitar las
+`_TRANSITIVE` (A-2) y que se corrigió en los acks con C-1. El objetivo: que las reglas comparen con **lo que está en
+uso**, sin perder protección cuando no se sabe qué está en uso.
+
+### 8.2 El problema, comprobado en el lab
+
+En el cluster `bss` del lab, subject de prueba `bss.pruebas.c2demo32214.v1-value` (ids 21, 22 y 23):
+
+| Versión | Esquema | Cómo se registró | `vsPrevious` | `vsLive` | Regla |
+|---|---|---|---|---|---|
+| v1 | `{a, x}`, `x` obligatorio | En FORWARD | — | — | — |
+| v2 | `{a}`: quita `x` | Compatibilidad en `NONE`, sin rollout | BACKWARD_ONLY | BACKWARD_ONLY | `UNANNOUNCED_BACKWARD_CHANGE` (correcto) |
+| v3 | `{a, b}`, `b` opcional con default | De vuelta en FORWARD | **FULL** | **BACKWARD_ONLY** | **`UNANNOUNCED_BACKWARD_CHANGE` (falso)** |
+
+No es un estado que pase de la v2 a la v3: cada versión se evalúa de cero, y la v3 falla porque se compara con la v1,
+que sigue viva. **Todas** las versiones siguientes darían el mismo aviso, aunque el rollout de la v2 se hubiera
+completado con todos los consumidores confirmados. Y la única salida es mala: el soft delete de la v1 dispara
+`SOFT_DELETE_BYPASS` (CRITICAL); solo el borrado definitivo lo calla. Se castiga la limpieza tras un rollout bien hecho.
+
+`vsPrevious` a secas tampoco sirve: en FORWARD los consumidores pueden quedarse atrás legítimamente, y una cadena de
+cambios compatibles paso a paso puede no serlo con una versión que aún tiene lectores.
+
+### 8.3 Dos preguntas, dos conjuntos de versiones
+
+Una versión nueva puede romper dos cosas, y cada una se comprueba contra un conjunto distinto:
+
+| Pregunta | Qué hay que saber | Quién lo sabe | Si no se sabe |
+|---|---|---|---|
+| **Lectores:** ¿los consumidores de hoy leerán los datos nuevos? (la mitad FORWARD) | Con qué esquema leen | El último rollout `COMPLETED` del subject | Todas las vivas, como hoy |
+| **Datos:** ¿los consumidores actualizados leerán los mensajes que quedan en el topic? (la mitad BACKWARD) | Qué versiones siguen escritas | El suelo del wire (`WireProjection.floor`), el mismo de C-1 | Todas las vivas, como hoy |
+
+Desde fuera no se puede observar con qué esquema lee un consumidor: vive en su código. Se **deduce**: un rollout
+BACKWARD completado certifica que nadie lee ya con una versión anterior a la anunciada.
+
+### 8.4 Los lectores: la base
+
+**La base** es la versión más antigua que entra en la comparación de lectores. La nueva versión se compara **desde la
+base hasta la anterior a ella**, no solo con la base: entre medias puede haber cambios FORWARD con consumidores
+atrasados legítimos.
+
+| Decisión | |
+|---|---|
+| Qué la mueve | Un rollout `COMPLETED`, se completara solo (vigilancia sin anomalías) o a mano (una persona, tras una anomalía). Sube hasta la versión que anunció |
+| Qué no la mueve | `ROLLED_BACK` y `CANCELLED` (si se revierte, los lectores viejos vuelven a importar), ni `RELEASED` en plena vigilancia (aún puede revertirse) |
+| Dispensados y objetores | **No impiden moverla.** Desde que el productor escribe la versión nueva, cualquier lector anterior ya está roto; mantenerlo en la comparación no protege a nadie. Protegerlos es trabajo de la vigilancia tras liberar (§7.11) |
+| Sin rollouts completados | La base es la versión viva más antigua: exactamente como hoy |
+| Cómo se guarda | No se guarda: se calcula de los eventos de rollout. Solo sube |
+
+Ejemplo: v1 a v5 vivas, la v3 llegó con un rollout `COMPLETED`. La v6 se compara con v3, v4 y v5 (hoy, con v1 a v5).
+
+### 8.5 Los datos: el suelo del wire
+
+Solo importa cuando la versión nueva ya falla la mitad de los lectores (necesita rollout). Decide entre
+`BACKWARD_ONLY` (se puede coordinar: primero los consumidores, luego el productor) y `BREAKING` (ningún orden sirve).
+
+Ejemplo: v1 `{id, name, fax: int}`; v2 `{id, name}` con rollout `COMPLETED`; v3 `{id, fax: string con default}`, que
+quita `name` y reutiliza `fax` con otro tipo. Un lector v3 lee los mensajes v2, pero no los v1.
+
+| Situación | Hoy | Con el suelo del wire |
+|---|---|---|
+| Quedan mensajes v1 en el topic | `BREAKING` | `BREAKING` (correcto) |
+| Los mensajes v1 caducaron | `BREAKING` (CRITICAL) | `BACKWARD_ONLY` (correcto) |
+
+- **Sin datos del wire** (subject nuevo, topic sin tráfico): **todas las vivas**, más prudente que en C-1 (que usa «la
+  nueva y la anterior»). Un `BREAKING` falso se aclara mirando; uno que no se avisa no tiene arreglo.
+- **El soft delete no afecta al wire:** un mensaje v1 sigue en el topic con su id aunque la v1 esté borrada, y el
+  sampler lo ve. Las versiones borradas con mensajes entran solas en esta mitad.
+- **Límites conocidos:** los datos no solo viven en el topic (copias en otros clusters, DLQ, un data lake, reinyecciones
+  de mensajes viejos), y el wire no ve nada de eso.
+
+### 8.6 `SOFT_DELETE_BYPASS`
+
+Solo cuentan las versiones borradas **por encima de la base**. Las de debajo ya no tienen lectores (el rollout lo
+certificó): borrarlas es limpieza. Las de encima pueden tener consumidores atrasados por cambios FORWARD: borrarlas para
+colar un cambio es un atajo de verdad. Sin datos del wire, la mitad de los datos usa las vivas **y** las borradas por
+encima de la base. Sin rollouts completados, la regla se comporta como hoy.
+
+Con el caso de §8.2, tras completarse un rollout de la v2: la v3 sale limpia, se borre la v1 o no.
+
+### 8.7 El contrato: `vsInUse`
+
+Un campo nuevo, opcional (default `null`), en `SchemaChangeClassified` del topic `assessments`: la v5 del contrato,
+guardada en `contract/history/` como las anteriores. `vsPrevious`, `vsLive` y `vsAll` se siguen publicando igual, así se
+ve la diferencia («`vsLive` dice BACKWARD_ONLY, `vsInUse` dice FULL porque el rollout X movió la base a la v2»).
+
+```
+vsInUse: null | {
+  changeClass                     el resultado combinado: el que deciden las reglas
+  readers: {                      lectores viejos → datos nuevos
+    basis: COMPLETED_ROLLOUT | ALL_LIVE
+    fromVersion, rolloutId?       la base y el rollout que la movió
+    comparedWith[], compatible, reasons[]
+  }
+  data: {                         lectores nuevos → datos viejos
+    basis: WIRE_FLOOR | ALL_LIVE
+    fromVersion                   el suelo del wire
+    comparedWith[], compatible, reasons[]
+  }
+}
+```
+
+Cada mitad dice su `basis`, y los avisos lo cuentan («base: v2, por el rollout X»; «sin datos del wire: todas las
+vivas»), para que se entienda por qué salió cada uno.
+
+### 8.8 Quién pasa a usarlo
+
+| Dónde | Hoy | Después |
+|---|---|---|
+| `UNANNOUNCED_BACKWARD_CHANGE` y `BREAKING_CHANGE` (`AssessmentEngine`) | `vsLive` | `vsInUse` |
+| `SOFT_DELETE_BYPASS` | `vsLive` frente a `vsAll` | Las borradas por encima de la base (§8.6) |
+| El anuncio del coordinador (`RolloutObservations`) | `vsLive` = BACKWARD_ONLY | `vsInUse`; `vsLive` si el evento es anterior y no lo trae |
+| El juicio del wire (`WireAssessor`, `PREMATURE_SCHEMA_USE`) | `liveClassOf` (`vsLive`) | La clase de `vsInUse` |
+
+### 8.9 Cómo se calcula sin perder el determinismo
+
+El resultado depende de lo que se sabía **cuando se registró la versión**. Para que reprocesar el histórico dé siempre
+lo mismo, base y suelo se calculan **por instante del hecho**, no por lo que el assessor haya leído hasta entonces:
+
+- **La base:** el `RolloutLedger` ya guarda, por rollout, la versión anunciada, el instante de cierre y si fue
+  `COMPLETED`, y ya se consulta por instante. Falta una consulta «último `COMPLETED` del subject antes de T».
+- **El suelo:** `WireProjection.floor` da el suelo **actual**, no el de un instante. Hay que poder preguntarlo en T, con
+  los instantes de `SCHEMA_ID_FIRST_SEEN` y `SCHEMA_ID_RETIRED`. Además, el assessor procesa hoy primero los hechos del
+  SR y después los del wire: el motor de clasificación tendrá que recibir la proyección del wire ya al día. Es el
+  punto más delicado de la implementación.
+
+El assessor ya lee los eventos de rollout (el `RolloutLedger`) y los hechos del wire (`lineagefacts`): no hay fuentes
+nuevas.
+
+### 8.10 Cómo se hará y cómo se probará (propuesta)
+
+| Paso | Qué |
+|---|---|
+| 8.1 | Contrato: `vsInUse` en `assessments.avsc` y la v5 en `contract/history/` |
+| 8.2 | La base por instante en el `RolloutLedger`, y el suelo por instante en `WireProjection`, con sus tests |
+| 8.3 | `AssessmentEngine`: calcular `vsInUse` y pasar las tres reglas a él; tests con los casos de §8.2, §8.4, §8.5 y §8.6 |
+| 8.4 | `RolloutObservations` y `WireAssessor` leen `vsInUse` (con `vsLive` de reserva) |
+| 8.5 | Plantillas de los avisos: la base y el suelo en el texto; la guía (`02`, `04`) |
+| 8.6 | Pruebas de punta a punta: el caso de §8.2 en el lab con un rollout completado (sin aviso en la v3, ni al borrar la v1), los 196 tests, la `lab-demo-k8s` y las demostraciones en Compose |
+
+### 8.11 Decisiones (2026-12-10)
+
+| # | Decisión |
+|---|---|
+| 1 | Un rollout `COMPLETED` mueve la base de la mitad de los lectores hasta su versión; `ROLLED_BACK`, `CANCELLED` y `RELEASED` no |
+| 2 | Los dispensados y los objetores no impiden moverla |
+| 3 | La mitad de los datos usa el suelo del wire; sin datos del wire, todas las vivas |
+| 4 | `SOFT_DELETE_BYPASS` solo cuenta las versiones borradas por encima de la base |
+| 5 | Un campo nuevo `vsInUse`, con las dos mitades y su `basis`; `vsLive` y `vsAll` siguen publicándose y dejan de decidir |
+| 6 | Las piezas de los participantes (`RETIRING`, el group nuevo en `READY`, `OBJECTION`) van a la fase 7 (§7.11); esta fase solo toca el assessor y el contrato de `assessments` |
