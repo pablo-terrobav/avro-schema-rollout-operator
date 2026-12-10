@@ -2515,6 +2515,30 @@ tiempo real en GitHub se verá en la primera ejecución tras publicar.
 - **La ventana del riesgo conocido** (A6, §9.9): en vivo, una versión puede clasificarse sin el suelo del wire de su
   instante, y esa clasificación es la que queda (el lote no republica el mismo `eventId`). Documentada; arreglarla
   sería una fase aparte, si hace falta.
-- **Cómo refresca el assessor en vivo el libro de rollouts:** con un solo `poll` de 100 ms cuando llega un hecho. En
-  `AssessorLiveIT` y `PlatformLiveIT` ha bastado siempre, pero no está garantizado que traiga todo lo pendiente; si un
-  día A2 falla de forma intermitente, es lo primero que hay que mirar.
+- ~~**Cómo refresca el assessor en vivo el libro de rollouts**~~: arreglado el mismo día, §9.14.
+
+### 9.14 Después de la fase: el assessor en vivo pone al día el libro de rollouts entero (✅ 2026-12-10)
+
+**El problema** (anotado en §9.13): antes de juzgar cada hecho en vivo, el assessor ponía al día su libro de rollouts
+con **un solo `poll` de 100 ms**. Eso no garantiza traer todo lo publicado: si el broker tarda, o lo pendiente llega en
+varias tandas, el libro se queda atrás. Por ejemplo, un `ROLLOUT_COMPLETED` recién publicado que no entra: la versión
+siguiente se compararía con la base anterior, y un cambio inocente podría volver a denunciarse (lo que arregló C-2). En
+`AssessorLiveIT` y `PlatformLiveIT` no había fallado nunca, pero era cuestión de suerte.
+
+**Lo que se hizo:**
+
+- `TopicReader.catchUp(consumer, sink)`: lee las particiones ya asignadas desde donde se quedó el consumidor hasta el
+  final **que hay en ese momento**, y se para ahí (sin volver al principio, a diferencia de `readToEnd`). Acepta la
+  interfaz `Consumer` de Kafka, no solo `KafkaConsumer`, para poder probarlo con un `MockConsumer`.
+- `AssessorProcess.refreshLedger` lo usa en lugar del `poll` único.
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| `TopicReaderTest` (nuevo, 2 tests unitarios con `MockConsumer`): tres registros pendientes que llegan en tres `poll` (el primero, vacío), y que sin nada pendiente no hace ningún `poll` | ✅ |
+| En negativo: `catchUp` con un solo `poll` de 100 ms, como antes | ❌ «expected 3 but was 0», como debía. Código restaurado |
+| `make it` | ✅ 233 unitarios y 26 de integración, 166 s |
+| Compose, `make demo-up demo demo-down` | ✅ 5/5 |
+
+No se ha pasado por el lab: el cambio solo toca cómo lee el assessor, y Compose ejecuta el mismo proceso en vivo.

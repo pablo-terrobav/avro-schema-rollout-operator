@@ -159,9 +159,13 @@ public final class AssessorProcess {
         }
     }
 
+    /**
+     * El libro de rollouts al día antes de juzgar: todo lo publicado hasta ahora, no lo que traiga un {@code poll} corto
+     * (antes, uno de 100 ms: podía dejar fuera un rollout recién completado, docs/diario/08 §9.14).
+     */
     private static void refreshLedger(org.apache.kafka.clients.consumer.Consumer<String,
             platform.schemaecosystem.v1.rolloutevents.RolloutEvent> rollouts, RolloutLedger ledger) {
-        rollouts.poll(Duration.ofMillis(100)).forEach(x -> {
+        TopicReader.catchUp(rollouts, x -> {
             if (x.value() != null) {
                 ledger.apply(x.value());
             }
