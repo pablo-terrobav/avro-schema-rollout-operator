@@ -7,7 +7,7 @@ OP_NS      := avro-rollout-system
 OP_RELEASE := avro-rollout-operator
 JAR        := cli/target/avro-schema-rollout.jar
 
-.PHONY: platform-image rollout-operator rollout-operator-uninstall governance lab-demo-k8s lab-demo \
+.PHONY: platform-image rollout-operator platform-restart rollout-operator-uninstall governance lab-demo-k8s lab-demo \
         rollout-operator-logs platform-logs chart-crds chart-crds-check chart-lint
 
 ##@ Ruta 2. En Kubernetes: el operador y las demostraciones
@@ -23,6 +23,12 @@ rollout-operator: platform-image ## Instala (o actualiza) el operador con su cha
 	@# La etiqueta :dev no cambia aunque cambie la imagen: se reinicia para que la coja
 	$(KUBECTL) rollout restart deploy/$(OP_RELEASE) -n $(OP_NS)
 	$(KUBECTL) rollout status deploy/$(OP_RELEASE) -n $(OP_NS) --timeout=3m
+
+platform-restart: ## [C=] Reinicia la plataforma de C y su checker para que cojan la imagen :dev nueva (tras make rollout-operator)
+	$(KUBECTL) -n $(C) rollout restart deploy -l app.kubernetes.io/part-of=schema-platform
+	$(KUBECTL) -n $(C) rollout restart deploy/checker
+	$(KUBECTL) -n $(C) rollout status deploy/checker --timeout=3m
+	LAB_CLUSTER=$(C) DEMO_TARGET=lab bash demos/wait-ready.sh
 
 rollout-operator-uninstall: ## Desinstala el operador (los CRD y los recursos se quedan: Helm nunca borra crds/)
 	$(HELM) uninstall $(OP_RELEASE) --namespace $(OP_NS)

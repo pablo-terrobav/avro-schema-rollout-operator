@@ -129,7 +129,7 @@ make cluster-all C=bss      # Kafka, usuarios, Schema Registry, toolbox y topics
 make rollout-operator       # el operador: CRD (generados desde el código), RBAC y Deployment
 make governance C=bss       # la plataforma de bss, desplegada por el operador
 make cluster-all governance C=cdr   # el segundo cluster, con su plataforma: el mismo operador gobierna los dos
-make lab-demo-k8s           # siete demostraciones con recursos (las cinco de arriba, dispensa y borrado, y dos clusters)
+make lab-demo-k8s           # ocho demostraciones con recursos (las cinco de arriba, dispensa y borrado, dos clusters, y tras un rollout completado)
 KUBECONFIG=.lab/kubeconfig kubectl get sgov,srol,sack,swaiv -A
 make lab-stop               # parar sin perder estado (make lab-up lo vuelve a arrancar)
 ```

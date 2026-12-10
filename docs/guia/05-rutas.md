@@ -71,13 +71,18 @@ make cluster-all C=bss      # Kafka 4.0 (KRaft, un nodo), usuarios, Schema Regis
 make rollout-operator       # construye la imagen, la carga en kind e instala el operador con su chart de Helm
 make governance C=bss       # aplica infra/operator/governance-bss.yaml: el operador despliega la plataforma
 make cluster-all governance C=cdr   # el segundo cluster de Kafka y su plataforma, con el mismo operador
-make lab-demo-k8s           # siete demostraciones con recursos (~11 min); una sola: make lab-demo-k8s-2
+make lab-demo-k8s           # ocho demostraciones con recursos (~13 min); una sola: make lab-demo-k8s-2
 ```
 
 Las demostraciones van contra `bss`; `LAB_CLUSTER=cdr make lab-demo-k8s-2` lanza una contra `cdr`. La 7 usa los dos a
 la vez: el mismo subject salvo el prefijo, los mismos consumer groups y el mismo namespace de equipo en cada cluster, y
 comprueba que los rollouts, los acks y los avisos no se mezclan, y que quitar la plataforma de uno no toca la del otro.
 Con las dos plataformas, el nodo de kind usa unos 5 GB.
+
+Tras cambiar el código, `make rollout-operator` reconstruye la imagen y reinicia el operador, pero la plataforma de
+cada cluster y su `checker` siguen con la imagen de antes (la etiqueta `:dev` no cambia): `make platform-restart C=bss`
+(y `C=cdr`) los reinicia y espera a que estén en vivo. Con un `checker` viejo, las comprobaciones de un campo nuevo del
+contrato fallan: lo lee con el contrato anterior, que no lo tiene.
 
 Si el Mac se duerme, el lab se congela entero y sigue al despertar: las demostraciones aguantan, pero tardan lo que
 dure el reposo. En una ejecución larga, `caffeinate -i make lab-demo-k8s` lo evita.
@@ -96,7 +101,9 @@ make status                                    # nodos, pods y consumo
 
 Las demostraciones son las cinco de la ruta 1, con las órdenes como recursos (`kubectl apply` y `kubectl patch`), más
 una sexta con lo que solo tiene el operador: una dispensa (`SchemaRolloutWaiver`), `released: true` en el `spec` y
-borrar un rollout activo. Cada paso se comprueba dos veces: en el `status` del recurso y en los eventos de Kafka.
+borrar un rollout activo; la séptima, con los dos clusters; y la octava, lo que cambia tras un rollout completado: un
+cambio inocente posterior no se denuncia y borrar la versión de antes del rollout es limpieza
+([4](04-contratos.md#assessments-los-juicios)). Cada paso se comprueba dos veces: en el `status` del recurso y en los eventos de Kafka.
 
 **El segundo cluster.** `make cluster-all C=cdr` crea `cdr` con sus propios puertos. Para tener allí la plataforma hace
 falta un `SchemaGovernance` como el de `bss`. `scripts/new-cluster.sh` genera los manifiestos y la configuración de un

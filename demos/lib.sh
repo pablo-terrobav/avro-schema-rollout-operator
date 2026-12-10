@@ -78,6 +78,15 @@ check() { # check <qué> clave=valor…: espera a que lo publicado lo cumpla (aw
   echo "$out" | grep -E "^(✅|❌|   visto)" | cut -c1-230 || echo "❌ $1 $2: await no respondió: $(echo "$out" | grep -m1 Exception)"
   [[ "$out" == "✅"* || "$out" == *$'\n✅'* ]] || FAILS=$((FAILS + 1)); }
 
+check_none() { # check_none <qué> clave=valor…: NO hay nada publicado que lo cumpla (tras unos segundos), y lo cuenta.
+  # Úsala después de un check del evento que se publica a la vez (p. ej. la clasificación, antes de mirar sus violaciones)
+  CHECKS=$((CHECKS + 1))
+  local out; out=$(avro await "$CFG" "$@" timeout=8 || true)
+  if [[ "$out" == "✅"* || "$out" == *$'\n✅'* ]]; then
+    echo "❌ hay $1 que no debería: $(echo "$out" | grep -m1 '^✅' | cut -c3-200)"; FAILS=$((FAILS + 1))
+  elif [[ "$out" == *"no se cumplió"* ]]; then echo "✅ ningún $1 con $(echo "${@:2}" | cut -c1-150)"
+  else echo "❌ $1: await no respondió: $(echo "$out" | grep -m1 Exception)"; FAILS=$((FAILS + 1)); fi; }
+
 in_seconds() { # in_seconds <n>: fecha ISO-8601 dentro de n segundos (GNU o BSD date)
   date -u -d "+$1 seconds" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+"$1"S +%Y-%m-%dT%H:%M:%SZ; }
 

@@ -22,7 +22,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
-| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); pasos 8.1 a 8.5 hechos el 2026-12-10; falta la prueba en el lab (8.6) |
+| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2194,3 +2194,52 @@ y el reloj que se elija decide qué se pierde:
 
 **Cómo se probó:** un test nuevo en `AssessmentNotificationPlannerTest` con un `BREAKING_CHANGE` y sus detalles: el
 texto lleva las etiquetas y la pista nueva. Todo el proyecto: ✅ 226 tests.
+
+### 8.17 Paso 8.6: la prueba en el lab (✅ 2026-12-10)
+
+**Lo que se hizo:**
+
+- **Una demostración nueva con el operador**, `demos/k8s/08-base-tras-rollout.sh` (entra en `make lab-demo-k8s`): en
+  `bss`, la v1 con un campo obligatorio y un consumidor; un rollout de la v2 que lo quita y llega a `COMPLETED`; después,
+  una v3 que solo añade un campo opcional, y por último el soft delete de la v1 y una v4.
+- **`check_none` en `demos/lib.sh`:** comprueba que **no** se ha publicado algo (un `await` de 8 s que no debe
+  cumplirse). Se usa después del `check` de la clasificación, que se publica a la vez que sus violaciones. Distingue
+  «no hay nada» (✅) de un `await` que no responde (❌). Se probó en negativo contra una violación que sí existe (el
+  subject de pruebas `bss.pruebas.c2demo32214.v1-value`): ❌, como debía.
+- **`make platform-restart C=…`** (`make/operator.mk`): reinicia la plataforma de un cluster y su `checker`, y espera a
+  que estén en vivo. La guía `05-rutas.md` explica cuándo hace falta.
+- **Guía y README:** ocho demostraciones con el operador en vez de siete.
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| Despliegue: `make rollout-operator` y reinicio de las plataformas de `bss` y `cdr` | ✅ Las dos `Ready` 6/6; la puesta al día del assessor reevalúa todo con el ruleset 3 (`bss`: 234 hechos, 210 evaluaciones; `cdr`: 42 hechos, 45 evaluaciones) |
+| La opción (b): que la reevaluación no avise de violaciones antiguas | ✅ En `bss`, 18 violaciones WARNING/CRITICAL del ruleset 3: las 12 de hace más de 24 h (de 9 a 18 días) no se avisaron. Se reavisaron solo las CRITICAL de hace 16-17 h (de las pruebas de ayer), que están dentro de la ventana: es lo que la (b) acepta. En `cdr`, ningún aviso nuevo |
+| Demostración 8 en `bss` (primer intento) | ❌ 12/14: el `checker` seguía con la imagen de noviembre y leía `assessments` con el contrato anterior, sin `vsInUse`. Los datos estaban bien: el volcado del topic mostraba `basis=COMPLETED_ROLLOUT` en la v3 y la v4 |
+| Demostración 8, tras `make platform-restart` en los dos clusters | ✅ 14/14 |
+| `make lab-demo-k8s` (todas, con el operador) | ✅ 8/8 (4, 18, 9, 11, 8, 10, 41 y 14 comprobaciones) |
+| Compose: `make demo-up demo demo-down` | ✅ 5/5 |
+| `make it` | ✅ contract 6, core 207, operator 13 y 15 de integración, sin fallos |
+
+**Lo que dice el lab del caso de C-2** (el `vsInUse` publicado para el subject de la demostración):
+
+| Versión | `readers` | `data` | `vsInUse` | `vsLive` |
+|---|---|---|---|---|
+| v2 (el rollout) | `ALL_LIVE` desde la v1: incompatible (`fax` sin default) | `WIRE_FLOOR` desde la v1: compatible | BACKWARD_ONLY | BACKWARD_ONLY |
+| v3 (inocente) | `COMPLETED_ROLLOUT` desde la v2, con el rolloutId: compatible | `WIRE_FLOOR` desde la v1 (v1, v2): compatible | FULL | BACKWARD_ONLY |
+| v4 (tras borrar la v1) | `COMPLETED_ROLLOUT` desde la v2 (v2, v3): compatible | `WIRE_FLOOR` desde la v1 (v1, v2, v3): compatible | FULL | — |
+
+Sin `UNANNOUNCED_BACKWARD_CHANGE` en la v3 ni en la v4, y sin `SOFT_DELETE_BYPASS` al borrar la v1.
+
+**Lo encontrado:**
+
+- **El `checker` no es parte de la plataforma**: no lleva la etiqueta `part-of=schema-platform` y el reinicio de los
+  seis procesos no lo tocaba. Con un campo nuevo en el contrato, sus comprobaciones fallaban sin que el sistema
+  fallara. De ahí `make platform-restart`.
+- **Los buzones viven en el pod del notifier**: el reinicio los vacía (`bss` pasó de 519 líneas a 64). Para comprobar
+  «no se reavisa» hay que comparar con lo escrito después del arranque, no con lo de antes.
+- **En macOS no existe `timeout`**: un primer `timeout 500 bash demos/wait-ready.sh` dio «NO listo» sin haber esperado.
+- **El suelo del wire de la v2 es la v1**: los mensajes con la v1 siguen en el topic, así que los datos se comparan
+  desde la v1 aunque el rollout se haya completado. Es lo diseñado: completar el rollout mueve la base de los lectores,
+  no la de los datos.
