@@ -23,7 +23,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
-| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y pasos 9.1 a 9.3 hechos (2026-12-10) |
+| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y pasos 9.1 a 9.4 hechos (2026-12-10) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2427,3 +2427,33 @@ clasificación que se hizo con menos información. No se arregla en esta fase (d
 | El arreglo | `AssessorLiveIT` pasa a `itav` y `WatcherLiveIT` a `itwv` |
 | `make it` | ✅ 23 de integración y 231 unitarios, 116 s. `WatcherLiveIT` tarda 12 s |
 | La guarda, en negativo: `WatcherLiveIT` vuelve temporalmente a `itl` y se ejecuta con `LineageIT` | ✅ Falla al arrancar con «el cluster lógico 'itl' ya lo usa otro test: elige otro nombre». Cambio deshecho |
+
+### 9.11 Paso 9.4: la plataforma entera en vivo, `PlatformLiveIT` (✅ 2026-12-10)
+
+**Lo que se hizo:** `runtime/src/test/.../PlatformLiveIT.java` (cluster lógico `itp`). Los seis procesos en vivo, cada uno
+en su hilo con su `Stop` (Watcher, assessor, y `Loop.every` para lineage, topics, coordinador y notifier), con ajustes
+propios en el `ProcessConfig` (no en propiedades del sistema, que se cruzarían con otros tests): `loop.seconds=1`,
+`rollout.monitoringSeconds=5`, `rollout.lagThreshold=5` y el buzón en un directorio temporal. Un solo test,
+`unRolloutDePuntaAPuntaConLosSeisEnVivo`, que es la demostración 2 sin Compose:
+
+1. v1 con un campo obligatorio; un productor y `billing-app`, que lee hasta el final y confirma sus offsets. El lineage
+   en vivo publica `CONSUMER_GROUP_ATTACHED`.
+2. `request` con `auto=true`: el participante lo pone el lineage.
+3. La v2 (quita el campo) en su ventana BACKWARD: el Watcher, el assessor y el coordinador en vivo publican
+   `ROLLOUT_ANNOUNCED`.
+4. El ack de `billing-app`: `ROLLOUT_READY`.
+5. El productor escribe con la v2, sin decírselo a nadie: `ROLLOUT_RELEASED` con `reportedBy=wire-sampler`.
+6. `billing-app` se pone al día (lag 0) y, pasada la ventana de 5 s, `ROLLOUT_COMPLETED` con `completedBy=monitoring` y
+   `version=2`: **la primera vez que `MonitoringProbe` se prueba con el lag real de un consumer group fuera de las
+   demostraciones**.
+7. El notifier en vivo deja el aviso de completado en el buzón de `billing-app`, y el productor tiene el suyo.
+
+Al acabar, los seis se paran en menos de 15 s.
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| Primera ejecución | ❌ El rollout llegó a `COMPLETED` (los 9 eventos esperados), pero el test buscaba «COMPLETED» en el buzón, y el aviso dice «[Rollout] … : completado». Error del test |
+| Tres ejecuciones seguidas | ✅ 1/1 las tres, 34-38 s |
+| `make it` | ✅ 24 de integración y 231 unitarios, 144 s. `PlatformLiveIT` tarda 27 s: por debajo del minuto, corre en cada push (decisión 4) |
