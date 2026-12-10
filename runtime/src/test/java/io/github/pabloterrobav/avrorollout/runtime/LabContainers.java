@@ -102,12 +102,19 @@ final class LabContainers {
      * FORWARD_TRANSITIVE, como en Compose). Devuelve la configuración con la que arrancan todos los procesos.
      */
     static ProcessConfig cluster(String name) {
+        // Los tests comparten Kafka y SR: dos clases con el mismo cluster lógico comparten sus topics de plataforma
+        // (el checkpoint del Watcher, lo ya publicado) y se pisan solo cuando se ejecutan juntas (docs/diario/08 §9.10)
+        if (!CLUSTERS.add(name)) {
+            throw new IllegalStateException("el cluster lógico '" + name + "' ya lo usa otro test: elige otro nombre");
+        }
         Properties kafka = new Properties();
         kafka.put("bootstrap.servers", bootstrap());
         ProcessConfig cfg = new ProcessConfig(name, kafka, schemaRegistryUrl(), "_schemas", platformTopic(name, "schemafacts"));
         SetupProcess.run(cfg, CONTRACTS);
         return cfg;
     }
+
+    private static final java.util.Set<String> CLUSTERS = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     static String platformTopic(String cluster, String family) {
         return cluster + ".platform." + family + ".v1";

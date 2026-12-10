@@ -48,7 +48,7 @@ import platform.schemaecosystem.v1.schemafacts.SchemaFact;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class AssessorLiveIT {
 
-    static final String CLUSTER = "ita";
+    static final String CLUSTER = "itav";
     static final String NOTE = CLUSTER + ".sales.note.v1-value";
     static final String QUOTE = CLUSTER + ".sales.quote.v1-value";
     static final String ORDER = CLUSTER + ".sales.order.v1-value";

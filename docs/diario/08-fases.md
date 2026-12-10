@@ -23,7 +23,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
-| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y pasos 9.1 y 9.2 hechos (2026-12-10) |
+| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y pasos 9.1 a 9.3 hechos (2026-12-10) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2367,7 +2367,7 @@ C2 ya queda cubierto por `StopTest` como test unitario; `PlatformLiveIT` (paso 9
 
 ### 9.9 Paso 9.2: el assessor en vivo, `AssessorLiveIT` (✅ 2026-12-10)
 
-**Lo que se hizo:** `runtime/src/test/.../AssessorLiveIT.java`, en su propio cluster lógico (`ita`). Un assessor
+**Lo que se hizo:** `runtime/src/test/.../AssessorLiveIT.java`, en su propio cluster lógico (`ita`, hoy `itav`: ver §9.10). Un assessor
 `assess-live` corre en un hilo con `Stop.manual()`; el Watcher, el lineage y el coordinador se lanzan en modo «una vez»
 para darle hechos nuevos. Los tests esperan leyendo el topic de evaluaciones (hasta 30 s); una ausencia se comprueba 3 s
 después de ver el evento que se publica a la vez.
@@ -2405,3 +2405,25 @@ clasificación que se hizo con menos información. No se arregla en esta fase (d
 
 **Lo que dice A4:** fuera de esa ventana, el vivo y el lote son idénticos, evento a evento. Es la prueba de que la opción
 (b) (el `observedAt` del hecho) y la carga de la `WireTimeline` dan el mismo resultado en los dos caminos de código.
+
+### 9.10 Paso 9.3: el Watcher en vivo, `WatcherLiveIT` (✅ 2026-12-10)
+
+**Lo que se hizo:**
+
+- `runtime/src/test/.../WatcherLiveIT.java` (cluster lógico `itwv`), con el Watcher `run` en un hilo y `Stop.manual()`:
+  - `enFrioPublicaLaFotoYSigueEnVivo`: la v1 existía antes; en frío publica la foto (`STATE_OBSERVED`) y, ya en vivo,
+    la v2 como `VERSION_REGISTERED`. Tras 3 s más, exactamente esos dos hechos.
+  - `loRegistradoConElWatcherParadoSePublicaAlReanudar`: se para, se registra la v3, se vuelve a arrancar: la v3 sale
+    una vez, con `previousVersion=2`, sin otra foto ni la v2 repetida.
+- **Una guarda en `LabContainers.cluster()`:** falla si dos clases piden el mismo cluster lógico (ver abajo).
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| `WatcherLiveIT` solo, tres veces | ✅ 2/2 las tres, ~21 s |
+| `make it` | ❌ `WatcherLiveIT` 0/2: no salía la foto, sino `COMPATIBILITY_CHANGED` y `VERSION_REGISTERED` |
+| La causa | **Los dos tests nuevos reutilizaban un cluster lógico:** `WatcherLiveIT` usaba `itl`, el de `LineageIT`, y `AssessorLiveIT` usaba `ita`, el de `SetupAwaitIT`. Todos los tests comparten Kafka y SR, así que compartían también los topics de plataforma: el Watcher encontró el checkpoint que había dejado `LineageIT` y no arrancó en frío. Solo, el test pasaba; junto a los demás, no. `AssessorLiveIT` había pasado por suerte (`SetupAwaitIT` no publica evaluaciones) |
+| El arreglo | `AssessorLiveIT` pasa a `itav` y `WatcherLiveIT` a `itwv` |
+| `make it` | ✅ 23 de integración y 231 unitarios, 116 s. `WatcherLiveIT` tarda 12 s |
+| La guarda, en negativo: `WatcherLiveIT` vuelve temporalmente a `itl` y se ejecuta con `LineageIT` | ✅ Falla al arrancar con «el cluster lógico 'itl' ya lo usa otro test: elige otro nombre». Cambio deshecho |
