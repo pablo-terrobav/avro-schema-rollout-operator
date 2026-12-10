@@ -23,6 +23,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
+| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 📐 Diseño acordado (2026-12-10) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2243,3 +2244,87 @@ Sin `UNANNOUNCED_BACKWARD_CHANGE` en la v3 ni en la v4, y sin `SOFT_DELETE_BYPAS
 - **El suelo del wire de la v2 es la v1**: los mensajes con la v1 siguen en el topic, así que los datos se comparan
   desde la v1 aunque el rollout se haya completado. Es lo diseñado: completar el rollout mueve la base de los lectores,
   no la de los datos.
+
+---
+
+## Fase 9: tests de los modos en vivo (📐 diseño acordado, 2026-12-10)
+
+> Diseño propuesto y acordado el 2026-12-10, con las recomendaciones aceptadas (§9.7). Sin código todavía. Los
+> resultados irán en secciones aparte, una por paso.
+
+### 9.1 Objetivo
+
+Cerrar el hueco apuntado en la fase 2 (§2.13, §2.14): los tests de integración (`make it`, Kafka y Schema Registry
+reales con Testcontainers) solo prueban el modo «una vez» de cada proceso. Los modos en vivo, que son los que corren en
+Compose y en Kubernetes, solo los prueban las demostraciones: necesitan el lab o Compose, no corren en la CI de cada push
+y, cuando fallan, no señalan la clase. La fase 8 le da un motivo más: lo más delicado (la `WireTimeline` actualizada en
+vivo, el `observedAt` del hecho y la ventana del riesgo conocido) solo ocurre en el bucle en vivo del assessor.
+
+De paso, los otros dos huecos de §2.13: el plazo vencido con el reloj simulado y los reintentos agotados del notifier.
+
+### 9.2 El punto de partida
+
+| Proceso | Modo en vivo | Diferencia con el modo «una vez» |
+|---|---|---|
+| assessor (`assess-live`) | Se pone al día y sigue los topics con su propio bucle de `poll`: refresca el libro de rollouts, actualiza la `WireTimeline` y juzga cada hecho al llegar | **Grande:** es un camino de código aparte del de la puesta al día |
+| watcher (`run`) | El bucle de `publishOnce` sin parar al final; detecta cuándo se ha puesto al día | Lo que llega después de ponerse al día, y reanudar desde el checkpoint |
+| lineage, topics, coordinador y notifier (`*-live`) | `Loop.every`: el ciclo de siempre cada `loop.seconds` | Pequeña: que un ciclo que falla no tumbe el bucle |
+
+**El obstáculo:** los modos en vivo solo se paran al apagar la JVM (un *shutdown hook* despierta al consumidor o
+interrumpe el hilo principal). Un test no puede apagar la JVM, y cada arranque registra otro hook.
+
+### 9.3 La señal de parada
+
+Un objeto `Stop` en `runtime` con `requested()` (¿se ha pedido parar?) y `onStop(Runnable)` (qué hacer al parar, por
+ejemplo `consumer.wakeup()`). Lo reciben `Loop.every`, `AssessorProcess.live` y el bucle del watcher.
+
+- **En producción** `Main` crea uno enganchado al apagado de la JVM (`Stop.onShutdown()`): el comportamiento no cambia.
+- **En un test** se crea uno propio, el proceso corre en un hilo y el test lo para al acabar.
+
+Descartado: lanzar el jar como subproceso y pararlo con una señal (más lento, depende del jar construido y los fallos se
+ven peor).
+
+### 9.4 Los tests
+
+Todos usan los contenedores compartidos de `LabContainers`. **Esperan leyendo los topics de salida** hasta que aparece lo
+esperado, con un plazo, como los tests de integración de hoy; no usan `Readiness` (un flag global de la JVM).
+
+| # | Clase | Qué comprueba |
+|---|---|---|
+| A1 | `AssessorLiveIT` | Arrancado en vivo, una versión registrada después se clasifica, con `vsInUse` y el `observedAt` del hecho (no el del reloj) |
+| A2 | | **C-2 en vivo:** un rollout llega a `COMPLETED` (con las órdenes, como `RolloutFlowIT`) mientras el assessor corre; la v3 inocente sale con `basis=COMPLETED_ROLLOUT` y sin `UNANNOUNCED_BACKWARD_CHANGE` |
+| A3 | | **El wire en vivo:** un hecho de lineage que llega con el assessor corriendo mueve el suelo y produce su juicio (`SUBJECT_FLOOR_CHANGED` o `PREMATURE_SCHEMA_USE`) |
+| A4 | | **Vivo y lote dan lo mismo:** tras la secuencia en vivo, el modo lote sobre los mismos hechos, publicando en otro topic de evaluaciones, produce exactamente los mismos `eventId` (el determinismo de §8.9) |
+| A5 | | **Reanudar:** parar y volver a arrancar no duplica nada |
+| A6 | | **La ventana del riesgo conocido**, como test de caracterización: se registra una versión y el hecho del wire de su instante llega después. Deja escrito qué pasa hoy, sin darlo por bueno ni por malo |
+| B1 | `WatcherLiveIT` | En vivo, una versión nueva se publica una vez; parado, se registra otra; al volver a arrancar, la publica desde el checkpoint sin duplicar |
+| C1 | `PlatformLiveIT` | Los seis procesos en vivo (`loop.seconds=1`) y un rollout de punta a punta hasta `COMPLETED` por la vigilancia, con el lag real de un consumer group: cubre `MonitoringProbe` |
+| C2 | | Un ciclo que falla no tumba el bucle: el siguiente funciona |
+| D1 | `RolloutFlowIT` | `ROLLOUT_OVERDUE` con el reloj simulado (`rollout.now`) |
+| D2 | | El notifier agota los reintentos (el fallo simulado de `OutboxChannel` para `crm-sync`) y publica el `NOTIFICATION_FAILED` final |
+
+### 9.5 Pasos
+
+| Paso | Qué | Cómo se prueba |
+|---|---|---|
+| 9.1 | La señal de parada, sin cambiar el comportamiento | `make it`, y una demostración en Compose: `Ctrl+C` y el reinicio siguen igual |
+| 9.2 | `AssessorLiveIT` (A1-A6) | Los tests nuevos y todos los anteriores |
+| 9.3 | `WatcherLiveIT` (B1) | Ídem |
+| 9.4 | `PlatformLiveIT` (C1-C2) | Ídem, y medir lo que tarda |
+| 9.5 | D1 y D2 | Ídem |
+| 9.6 | Documentación y el tiempo que añade a `make it` y a la CI | `make it`, Compose y el lab, como en el paso 8.6 |
+
+Un commit tras cada paso, cuando se dé permiso.
+
+### 9.6 Coste
+
+`make it` tarda hoy en torno a un minuto. Se espera que pase a 2-3 minutos, sobre todo por C1, que espera ciclos reales.
+
+### 9.7 Decisiones (2026-12-10)
+
+| # | Decisión |
+|---|---|
+| 1 | Se toca el código de producción con la señal de parada (§9.3): es la forma limpia de probar en vivo dentro de un test |
+| 2 | La ventana del riesgo conocido (A6) se prueba como **caracterización**: documenta lo que pasa hoy. Si hace falta arreglarla, será una fase aparte |
+| 3 | El alcance es todo (A a D), en el orden de §9.5 |
+| 4 | C1 corre en cada push mientras no pase de un minuto; si pasa, con una etiqueta aparte, solo en la ejecución semanal |
