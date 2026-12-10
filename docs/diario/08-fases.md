@@ -23,7 +23,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
-| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y pasos 9.1 a 9.4 hechos (2026-12-10) |
+| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y pasos 9.1 a 9.5 hechos (2026-12-10) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2457,3 +2457,28 @@ Al acabar, los seis se paran en menos de 15 s.
 | Primera ejecución | ❌ El rollout llegó a `COMPLETED` (los 9 eventos esperados), pero el test buscaba «COMPLETED» en el buzón, y el aviso dice «[Rollout] … : completado». Error del test |
 | Tres ejecuciones seguidas | ✅ 1/1 las tres, 34-38 s |
 | `make it` | ✅ 24 de integración y 231 unitarios, 144 s. `PlatformLiveIT` tarda 27 s: por debajo del minuto, corre en cada push (decisión 4) |
+
+### 9.12 Paso 9.5: el plazo vencido y los reintentos agotados (✅ 2026-12-10)
+
+**Lo que se hizo:** dos tests más en `RolloutFlowIT`, con un segundo subject (`itr.sales.voucher.v1-value`) y un rollout
+que no se confirma nunca (`participants=crm-sync`):
+
+- **D1, `conElRelojSimuladoUnRolloutVencePasaAOverdue`:** el rollout se anuncia con D dentro de una hora. Un
+  `coordinate` con el reloj real no lo vence; dos con `rollout.now` un minuto después de D publican **un solo**
+  `ROLLOUT_OVERDUE`, con la fecha D y `pending=[crm-sync]`.
+- **D2, `conElCanalCaidoSeAgotanLosReintentos`:** con el canal de `crm-sync` caído (`notify.failRecipients`), cuatro
+  pasadas del notifier; después vuelve el canal y una quinta. Cada aviso de este rollout a `crm-sync` tiene exactamente
+  los intentos fallidos 1, 2 y 3, y ningún `NOTIFICATION_DELIVERED`: agotados los reintentos, queda `FAILED` aunque el
+  canal vuelva.
+- `tearDown` limpia también `rollout.now`.
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| `RolloutFlowIT` solo | ✅ 6/6 a la primera, 49 s |
+| Que D2 no pasa en vacío (el log del notifier) | ✅ Dos avisos del rollout a `crm-sync` (el anuncio y el vencimiento), cada uno con los intentos 1, 2 y 3 |
+| `make it` | ✅ 26 de integración y 231 unitarios, 161 s |
+
+Con esto quedan cubiertos los cuatro huecos que apuntó la fase 2 (§2.13): los modos en vivo, la vigilancia tras liberar,
+el plazo vencido con el reloj simulado y los reintentos agotados.

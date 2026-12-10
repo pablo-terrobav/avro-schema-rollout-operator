@@ -51,8 +51,12 @@ class RolloutFlowIT {
             {"type":"record","name":"Quote","namespace":"sales","fields":[{"name":"id","type":"string"},
              {"name":"extra","type":"string"}]}""";
 
+    /** El subject de D1 y D2 (fase 9): un rollout que vence. */
+    static final String LATE = CLUSTER + ".sales.voucher.v1-value";
+
     static ProcessConfig cfg;
     static String rolloutId;
+    static String lateRolloutId;
 
     @TempDir
     static Path tmp;
@@ -71,6 +75,7 @@ class RolloutFlowIT {
         System.clearProperty("rollout.minNoticeBusinessDays");
         System.clearProperty("notify.outbox");
         System.clearProperty("notify.failRecipients");
+        System.clearProperty("rollout.now");
     }
 
     @Test
@@ -159,7 +164,75 @@ class RolloutFlowIT {
         assertEquals(before, notifications().size(), "lo entregado no se repite");
     }
 
+    /** D1 (fase 9): un rollout que llega a su fecha D sin estar listo pasa a OVERDUE, con el reloj simulado. */
+    @Test
+    @Order(5)
+    void conElRelojSimuladoUnRolloutVencePasaAOverdue() {
+        LabContainers.setCompatibility(LATE, "FORWARD");
+        LabContainers.register(LATE, V1);
+        WatcherProcess.publishOnce(cfg);
+        Instant release = Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS);
+        lateRolloutId = CoordinatorProcess.order(cfg, "request", new String[] {"subject=" + LATE,
+                "release=" + release, "owner=equipo-sales", "reason=quitar legacyNote", "participants=crm-sync",
+                "by=ana"}).get(0).getRolloutId();
+        LabContainers.setCompatibility(LATE, "BACKWARD");
+        LabContainers.register(LATE, V2);
+        LabContainers.setCompatibility(LATE, "FORWARD");
+        WatcherProcess.publishOnce(cfg);
+        AssessorProcess.run(cfg);
+        CoordinatorProcess.coordinate(cfg);
+        assertTrue(typesOf(lateRolloutId).contains(RolloutEventType.ROLLOUT_ANNOUNCED), "" + typesOf(lateRolloutId));
+
+        CoordinatorProcess.coordinate(cfg); // hoy: aún no vence
+        assertFalse(typesOf(lateRolloutId).contains(RolloutEventType.ROLLOUT_OVERDUE), "antes de D no vence");
+
+        System.setProperty("rollout.now", release.plus(1, ChronoUnit.MINUTES).toString());
+        try {
+            CoordinatorProcess.coordinate(cfg);
+            CoordinatorProcess.coordinate(cfg);
+        } finally {
+            System.clearProperty("rollout.now");
+        }
+        List<RolloutEvent> overdue = rollout().stream().filter(e -> lateRolloutId.equals(e.getRolloutId())
+                && e.getHeader().getEventType() == RolloutEventType.ROLLOUT_OVERDUE).toList();
+        assertEquals(1, overdue.size(), "vence una sola vez aunque el coordinador pase dos veces: " + overdue);
+        assertEquals(release, overdue.get(0).getRolloutOverdue().getReleaseDate());
+        assertEquals(List.of("crm-sync"), overdue.get(0).getRolloutOverdue().getPending());
+    }
+
+    /** D2 (fase 9): con el canal caído, el notificador lo intenta 3 veces y deja la notificación en FAILED. */
+    @Test
+    @Order(6)
+    void conElCanalCaidoSeAgotanLosReintentos() {
+        System.setProperty("notify.outbox", tmp.resolve("outbox").toString());
+        System.setProperty("notify.failRecipients", "crm-sync");
+        for (int i = 0; i < 4; i++) { // una vuelta más que intentos
+            NotifierProcess.run(cfg);
+        }
+        System.clearProperty("notify.failRecipients");
+        NotifierProcess.run(cfg); // el canal vuelve, pero ya se agotaron: no se reintenta
+
+        List<NotificationEvent> mine = notifications().stream().filter(n -> lateRolloutId.equals(n.getRolloutId()))
+                .toList();
+        List<String> toCrm = mine.stream().filter(n -> n.getNotificationRequested() != null
+                && n.getNotificationRequested().getRecipient().equals("crm-sync"))
+                .map(NotificationEvent::getNotificationId).toList();
+        assertFalse(toCrm.isEmpty(), "crm-sync tiene avisos de este rollout: " + mine);
+        for (String id : toCrm) {
+            List<Integer> attempts = mine.stream().filter(n -> id.equals(n.getNotificationId())
+                    && n.getNotificationFailed() != null).map(n -> n.getNotificationFailed().getAttempt()).toList();
+            assertEquals(List.of(1, 2, 3), attempts, "tres intentos fallidos de " + id);
+            assertFalse(mine.stream().anyMatch(n -> id.equals(n.getNotificationId())
+                    && n.getNotificationDelivered() != null), "ni se entrega después: " + id);
+        }
+    }
+
     // ---- ayudas --------------------------------------------------------------------------------------
+
+    static List<RolloutEventType> typesOf(String id) {
+        return rollout().stream().filter(e -> id.equals(e.getRolloutId())).map(e -> e.getHeader().getEventType())
+                .toList();
+    }
 
     static void ack(String participant, String type, String... extra) {
         String[] base = {"id=" + rolloutId, "participant=" + participant, "type=" + type, "by=" + participant};
