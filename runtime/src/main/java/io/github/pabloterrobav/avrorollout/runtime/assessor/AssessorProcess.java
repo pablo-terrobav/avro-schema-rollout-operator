@@ -16,6 +16,7 @@ import io.github.pabloterrobav.avrorollout.runtime.Build;
 import io.github.pabloterrobav.avrorollout.runtime.Clients;
 import io.github.pabloterrobav.avrorollout.runtime.EventPublisher;
 import io.github.pabloterrobav.avrorollout.runtime.Readiness;
+import io.github.pabloterrobav.avrorollout.runtime.Stop;
 import io.github.pabloterrobav.avrorollout.runtime.ProcessConfig;
 import io.github.pabloterrobav.avrorollout.runtime.TopicReader;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -39,15 +40,21 @@ public final class AssessorProcess {
 
     /** Lote: procesa lo que hay y termina. */
     public static void run(ProcessConfig cfg) {
-        execute(cfg, false);
+        execute(cfg, null);
     }
 
     /** En vivo: igual que el lote al arrancar y después sigue el topic de hechos hasta Ctrl+C (D-89). */
     public static void live(ProcessConfig cfg) {
-        execute(cfg, true);
+        live(cfg, Stop.onShutdown());
     }
 
-    private static void execute(ProcessConfig cfg, boolean follow) {
+    /** En vivo hasta que se pida {@code stop} (los tests lo paran sin apagar la JVM, fase 9). */
+    public static void live(ProcessConfig cfg, Stop stop) {
+        execute(cfg, stop);
+    }
+
+    /** {@code stop} nulo: lote (se pone al día y termina). */
+    private static void execute(ProcessConfig cfg, Stop stop) {
         Set<String> already = publishedIds(cfg);
         RolloutLedger ledger = new RolloutLedger();
         // El suelo del wire en cada instante: la mitad de los datos de vsInUse (C-2, docs/diario/08 §8.9)
@@ -90,23 +97,15 @@ public final class AssessorProcess {
             items.forEach(i -> handleLive(cfg, producer, already, wire, topics, i, count));
             System.out.printf("puesta al día: %d hechos; %d evaluaciones publicadas, %d ya existían%n",
                     count[0], count[1], count[2]);
-            if (!follow) {
+            if (stop == null) {
                 return;
             }
 
-            Thread main = Thread.currentThread();
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                consumer.wakeup();
-                try {
-                    main.join(10_000);
-                } catch (InterruptedException ignored) {
-                    Thread.currentThread().interrupt();
-                }
-            }));
+            stop.onStop(consumer::wakeup); // corta el poll de los hechos; si ya se pidió, el primero lanza WakeupException
             System.out.println("en vivo: siguiendo " + cfg.factsTopic());
             Readiness.live();
             try {
-                while (true) {
+                while (!stop.requested()) {
                     for (ConsumerRecord<String, SchemaFact> r : consumer.poll(Duration.ofSeconds(1))) {
                         // un rollout pudo declararse hace un instante: se actualiza el libro antes de evaluar
                         refreshLedger(rollouts, ledger);
@@ -138,8 +137,9 @@ public final class AssessorProcess {
                     }
                 }
             } catch (org.apache.kafka.common.errors.WakeupException e) {
-                System.out.printf("parada solicitada; total %d publicadas%n", count[1]);
+                // la parada llegó durante un poll
             }
+            System.out.printf("parada solicitada; total %d publicadas%n", count[1]);
         }
     }
 

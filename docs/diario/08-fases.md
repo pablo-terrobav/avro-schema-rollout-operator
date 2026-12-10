@@ -23,7 +23,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
-| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 📐 Diseño acordado (2026-12-10) |
+| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y paso 9.1 hecho (2026-12-10) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2328,3 +2328,39 @@ Un commit tras cada paso, cuando se dé permiso.
 | 2 | La ventana del riesgo conocido (A6) se prueba como **caracterización**: documenta lo que pasa hoy. Si hace falta arreglarla, será una fase aparte |
 | 3 | El alcance es todo (A a D), en el orden de §9.5 |
 | 4 | C1 corre en cada push mientras no pase de un minuto; si pasa, con una etiqueta aparte, solo en la ejecución semanal |
+
+### 9.8 Paso 9.1: la señal de parada (✅ 2026-12-10)
+
+**Lo que se hizo:**
+
+- **`runtime/Stop`:** `manual()` para los tests y `onShutdown()` para producción (se pide al apagar la JVM, y el apagado
+  espera hasta 10 s a que termine el hilo que la creó, como los hooks de antes). `request()` ejecuta una sola vez las
+  acciones registradas con `onStop`; una acción registrada después de pedirla se ejecuta al momento. `sleep(d)` duerme
+  hasta `d` o hasta la parada.
+- **`Loop.every`:** una sobrecarga con `Stop`; la de siempre usa `Stop.onShutdown()`. **Un cambio pequeño:** antes la
+  parada interrumpía el hilo, también a mitad de un ciclo (una llamada a Kafka podía cortarse con una excepción); ahora
+  corta la espera entre ciclos y deja terminar el que está en marcha. Ninguno de los cuatro ciclos (`lineage`,
+  `topics`, coordinador, notifier) dura más de unos segundos.
+- **`AssessorProcess.live(cfg, stop)`:** `stop.onStop(consumer::wakeup)` en lugar del hook, y el bucle mira
+  `stop.requested()`. `live(cfg)` usa `Stop.onShutdown()`.
+- **`WatcherProcess.run(cfg, stop)`:** ídem. Un error fatal ya no llama a `System.exit(1)` dentro del bucle (un test
+  apagaría la JVM): se lanza como `WatcherProcess.Fatal`, y `run(cfg)`, el de `Main`, sale con código 1 como antes.
+  `loop(…, stopAtEnd, …)` sigue existiendo para `replay` y `publishOnce`.
+- `Main` no cambia: llama a las mismas firmas de siempre.
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| `StopTest` (nuevo, 5 tests unitarios): las acciones una sola vez, una acción tardía, la espera que se corta, el bucle que sale sin esperar al siguiente ciclo, y que un ciclo que falla no tumba el bucle (lo que iba a ser C2) | ✅ |
+| `mvn clean test` | ✅ 231 (contract 6, core 207, operator 13, runtime 5) |
+| `make it` | ✅ |
+| Compose, `make demo-up demo` | ✅ 5/5 |
+| Compose, `docker compose stop` de los seis procesos (`SIGTERM`) | ✅ Se paran en menos de un segundo, cada uno con su mensaje («parada solicitada», «parado»); código 143, el de siempre con `SIGTERM` |
+| Compose, `docker compose start` y la demostración 2 | ✅ Los seis en vivo otra vez; 13/13 |
+
+**Lo encontrado:** un `docker compose` lanzado fuera de `make` usa el `DOCKER_HOST` del shell, que apunta al Colima
+`default` (parado). Hay que exportar `DOCKER_HOST=unix://$HOME/.colima/testcontainers/docker.sock`, que es lo que hace el
+`Makefile`. No llegó a tocar nada.
+
+C2 ya queda cubierto por `StopTest` como test unitario; `PlatformLiveIT` (paso 9.4) se queda con C1.

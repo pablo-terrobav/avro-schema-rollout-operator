@@ -6,6 +6,7 @@ import io.github.pabloterrobav.avrorollout.runtime.Build;
 import io.github.pabloterrobav.avrorollout.runtime.Clients;
 import io.github.pabloterrobav.avrorollout.runtime.EventPublisher;
 import io.github.pabloterrobav.avrorollout.runtime.Readiness;
+import io.github.pabloterrobav.avrorollout.runtime.Stop;
 import io.github.pabloterrobav.avrorollout.runtime.ProcessConfig;
 import io.github.pabloterrobav.avrorollout.watcher.Checkpoint;
 import io.github.pabloterrobav.avrorollout.watcher.Pipeline;
@@ -26,14 +27,34 @@ public final class WatcherProcess {
     private WatcherProcess() {
     }
 
+    /** En producción: hasta que se apague la JVM; un error fatal termina el proceso con código 1. */
     public static void run(ProcessConfig cfg) {
+        try {
+            run(cfg, Stop.onShutdown());
+        } catch (Fatal e) {
+            System.exit(1);
+        }
+    }
+
+    /** Un error fatal del Watcher en vivo (ya registrado): se detiene sin avanzar y se reanudará desde el checkpoint. */
+    public static final class Fatal extends RuntimeException {
+        Fatal(Exception cause) {
+            super("Watcher detenido: " + cause.getMessage(), cause);
+        }
+    }
+
+    /**
+     * En vivo hasta que se pida {@code stop} (los tests lo paran sin apagar la JVM, fase 9). Un error fatal se registra
+     * y se lanza como {@link Fatal}: el Watcher se detiene sin avanzar.
+     */
+    public static void run(ProcessConfig cfg, Stop stop) {
         Checkpoint checkpoint = CheckpointReader.read(cfg);
         LOG.info("[{}] checkpoint: {}", cfg.cluster(), checkpoint.cold()
                 ? "ninguno (arranque en frío: se emitirá una foto del estado)"
                 : "offset " + checkpoint.offset() + (checkpoint.snapshot()
                         ? " (foto con " + checkpoint.snapshotIds().size() + " hechos: se completará si quedó a medias)" : ""));
         try (var producer = EventPublisher.to(Clients.factsProducer(cfg), cfg.factsTopic())) {
-            loop(cfg, checkpoint, false, kf -> {
+            loop(cfg, checkpoint, stop, kf -> {
                 // Envío síncrono (D-43): mantiene válido el checkpoint por máximo.
                 var md = producer.publish(kf.key(), kf.fact());
                 LOG.info("[{}] {} -> {} {} ({}-{}@{})", cfg.cluster(), kf.fact().getHeader().getSourcePosition(),
@@ -44,7 +65,7 @@ public final class WatcherProcess {
         } catch (Exception e) {
             LOG.error("[{}] error fatal: el Watcher se detiene sin avanzar (se reanudará desde el checkpoint)",
                     cfg.cluster(), e);
-            System.exit(1);
+            throw new Fatal(e);
         }
     }
 
@@ -68,18 +89,17 @@ public final class WatcherProcess {
     /** Bucle de lectura de {@code _schemas}; la lógica está en {@link Pipeline}. */
     public static void loop(ProcessConfig cfg, Checkpoint checkpoint, boolean stopAtEnd,
                              java.util.function.Consumer<SchemasProjection.KeyedFact> sink) {
+        loop(cfg, checkpoint, stopAtEnd ? null : Stop.onShutdown(), sink);
+    }
+
+    /** {@code stop} nulo: lee hasta el final que había al empezar y termina; si no, sigue hasta que se pida parar. */
+    private static void loop(ProcessConfig cfg, Checkpoint checkpoint, Stop stop,
+                             java.util.function.Consumer<SchemasProjection.KeyedFact> sink) {
+        boolean stopAtEnd = stop == null;
         TopicPartition tp = new TopicPartition(cfg.schemasTopic(), 0); // _schemas tiene siempre 1 partición
         try (KafkaConsumer<String, String> consumer = Clients.schemasConsumer(cfg)) {
             if (!stopAtEnd) {
-                Thread main = Thread.currentThread();
-                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                    consumer.wakeup();
-                    try {
-                        main.join(10_000);
-                    } catch (InterruptedException ignored) {
-                        Thread.currentThread().interrupt();
-                    }
-                }));
+                stop.onStop(consumer::wakeup); // corta el poll; run lo recibe como WakeupException
             }
             consumer.assign(List.of(tp));
             consumer.seekToBeginning(List.of(tp));
@@ -88,7 +108,7 @@ public final class WatcherProcess {
             Pipeline pipeline = new Pipeline(cfg.cluster(), Build.VERSION, checkpoint, end, sink);
             LOG.info("[{}] _schemas: log-start={} fin={}; {}", cfg.cluster(), logStart, end, pipeline.describe());
             boolean caughtUp = false;
-            while (!stopAtEnd || consumer.position(tp) < end) {
+            while (stopAtEnd ? consumer.position(tp) < end : !stop.requested()) {
                 for (ConsumerRecord<String, String> rec : consumer.poll(Duration.ofSeconds(1))) {
                     pipeline.onRecord(SchemasRecordParser.parse(rec.offset(), rec.timestamp(), rec.key(), rec.value()));
                 }

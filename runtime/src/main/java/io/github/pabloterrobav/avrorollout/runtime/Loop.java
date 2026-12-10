@@ -11,30 +11,26 @@ public final class Loop {
     private Loop() {
     }
 
+    /** En producción: hasta que se apague la JVM ({@code Ctrl+C}). */
     public static void every(String name, Settings settings, Runnable cycle) {
+        every(name, settings, Stop.onShutdown(), cycle);
+    }
+
+    /**
+     * Hasta que se pida {@code stop}. Un ciclo que falla no tumba el bucle: se reintenta en el siguiente. La parada no
+     * corta un ciclo a medias: corta la espera entre ciclos.
+     */
+    public static void every(String name, Settings settings, Stop stop, Runnable cycle) {
         long seconds = settings.number("loop.seconds", 5);
-        Thread main = Thread.currentThread();
-        boolean[] stop = {false};
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            stop[0] = true;
-            main.interrupt();
-            try {
-                main.join(10_000);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-        }));
         System.out.printf("%s en vivo: un ciclo cada %d s (Ctrl+C para parar)%n", name, seconds);
-        while (!stop[0]) {
+        while (!stop.requested()) {
             try {
                 cycle.run();
                 Readiness.live(); // tras el primer ciclo completo (los siguientes no cambian nada)
             } catch (RuntimeException e) {
                 System.err.println(name + ": ciclo fallido, se reintenta: " + e.getMessage());
             }
-            try {
-                Thread.sleep(seconds * 1000);
-            } catch (InterruptedException e) {
+            if (stop.sleep(java.time.Duration.ofSeconds(seconds))) {
                 break;
             }
         }
