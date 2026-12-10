@@ -23,7 +23,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
-| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y paso 9.1 hecho (2026-12-10) |
+| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y pasos 9.1 y 9.2 hechos (2026-12-10) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2364,3 +2364,44 @@ Un commit tras cada paso, cuando se dé permiso.
 `Makefile`. No llegó a tocar nada.
 
 C2 ya queda cubierto por `StopTest` como test unitario; `PlatformLiveIT` (paso 9.4) se queda con C1.
+
+### 9.9 Paso 9.2: el assessor en vivo, `AssessorLiveIT` (✅ 2026-12-10)
+
+**Lo que se hizo:** `runtime/src/test/.../AssessorLiveIT.java`, en su propio cluster lógico (`ita`). Un assessor
+`assess-live` corre en un hilo con `Stop.manual()`; el Watcher, el lineage y el coordinador se lanzan en modo «una vez»
+para darle hechos nuevos. Los tests esperan leyendo el topic de evaluaciones (hasta 30 s); una ausencia se comprueba 3 s
+después de ver el evento que se publica a la vez.
+
+| # | Test | Qué hace |
+|---|---|---|
+| A1 | `unaVersionNuevaSeClasificaEnVivo` | La v2 registrada con el assessor en vivo sale con `vsInUse` (FULL) y con el `observedAt` de su `VERSION_REGISTERED` |
+| A2 | `trasUnRolloutCompletadoLaBaseEsSuVersion` | Rollout de la v2 (request, ventana BACKWARD, `coordinate`, ack, `released`, `complete`) con el assessor corriendo; la v3 inocente sale con `basis=COMPLETED_ROLLOUT`, el rolloutId y `fromVersion=2`, `vsLive` BACKWARD_ONLY y sin `UNANNOUNCED_BACKWARD_CHANGE` |
+| A3 | `unHechoDelWireSeJuzgaEnVivo` | Un mensaje con la v1 y una pasada del lineage: el assessor en vivo publica `SUBJECT_FLOOR_CHANGED` (`FIRST_OBSERVATION`, suelo 1) |
+| A4 | `vivoYLoteDanLoMismo` | Se para el assessor, se vacía el topic de evaluaciones (`deleteRecords` hasta el final) y se lanza el lote: publica **exactamente** lo mismo, evento a evento (mismo `eventId` y mismo contenido) |
+| A5 | `reanudarNoDuplica` | Se vuelve a arrancar en vivo: no republica nada, y la v3 de otro subject se publica una vez |
+| A6 | `laVentanaDelRiesgoConocido` | Caracterización (§9.7, decisión 2), ver abajo |
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| Primera ejecución | ❌ 5/6: A1 buscaba el `VERSION_REGISTERED` de la v2, pero el test registraba la v1 y la v2 antes del primer arranque del Watcher, que es en frío y publica una foto (`STATE_OBSERVED`). Error del test: ahora la v2 se registra después |
+| Tres ejecuciones seguidas de `AssessorLiveIT` | ✅ 6/6 las tres, ~40 s |
+| `make it` | ✅ 252 tests (231 unitarios y 21 de integración) en 103 s, frente a ~70 s antes. `AssessorLiveIT` tarda 34 s |
+
+**A6, lo que pasa hoy en la ventana del riesgo conocido.** Un mensaje con la v1 se produce antes de registrar la v2, pero
+el lineage no lo ve hasta después de que el assessor en vivo haya clasificado la v2:
+
+| | `data.basis` de la v2 | `fromVersion` | `comparedWith` | `eventId` |
+|---|---|---|---|---|
+| En vivo | `ALL_LIVE` (sin suelo del wire en ese instante) | 1 | [1] | el mismo |
+| En lote (con todo el wire cargado antes) | `WIRE_FLOOR` | 1 | [1] | el mismo |
+
+Confirmado: **el sampler fecha el `SCHEMA_ID_FIRST_SEEN` con el timestamp del mensaje** (`WireProjection`), así que el
+lote sí lo tiene en cuenta en el instante del registro, y el vivo no podía. Aquí la clase no cambia (el suelo y «todas
+las vivas» coinciden en la v1). Podría cambiar si la versión más baja viva no es la del wire. **Y como el `eventId` es el
+mismo, la versión en vivo es la que queda** (el lote no republica un `eventId` que ya existe): el topic guarda la
+clasificación que se hizo con menos información. No se arregla en esta fase (decisión 2); si hace falta, una fase aparte.
+
+**Lo que dice A4:** fuera de esa ventana, el vivo y el lote son idénticos, evento a evento. Es la prueba de que la opción
+(b) (el `observedAt` del hecho) y la carga de la `WireTimeline` dan el mismo resultado en los dos caminos de código.
