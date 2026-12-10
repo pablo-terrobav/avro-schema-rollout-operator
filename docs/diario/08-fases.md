@@ -23,7 +23,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
-| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | 🔧 En curso: diseño acordado y pasos 9.1 a 9.5 hechos (2026-12-10) |
+| 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | ✅ Hecha el 2026-12-10 (diseño y pasos 9.1 a 9.6) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2247,7 +2247,7 @@ Sin `UNANNOUNCED_BACKWARD_CHANGE` en la v3 ni en la v4, y sin `SOFT_DELETE_BYPAS
 
 ---
 
-## Fase 9: tests de los modos en vivo (📐 diseño acordado, 2026-12-10)
+## Fase 9: tests de los modos en vivo (✅ 2026-12-10)
 
 > Diseño propuesto y acordado el 2026-12-10, con las recomendaciones aceptadas (§9.7). Sin código todavía. Los
 > resultados irán en secciones aparte, una por paso.
@@ -2482,3 +2482,35 @@ que no se confirma nunca (`participants=crm-sync`):
 
 Con esto quedan cubiertos los cuatro huecos que apuntó la fase 2 (§2.13): los modos en vivo, la vigilancia tras liberar,
 el plazo vencido con el reloj simulado y los reintentos agotados.
+
+### 9.13 Paso 9.6: documentación y la prueba completa (✅ 2026-12-10)
+
+**Lo que se hizo:**
+
+- **Guía `05-rutas.md`** (ruta 3, «Los tests»): los unitarios de `contract` y `runtime` (el historial de los contratos y
+  `Stop`), los tests en vivo (`AssessorLiveIT`, `WatcherLiveIT`, `PlatformLiveIT`), la regla de un cluster lógico por
+  clase y lo que tarda `make it`.
+- **`README.md`:** 231 tests unitarios y 26 de integración, también de los procesos en vivo.
+
+**Cómo se probó** (con la imagen nueva, porque el paso 9.1 cambió el código de producción):
+
+| Prueba | Resultado |
+|---|---|
+| `make it` (al cerrar el 9.5) | ✅ 231 unitarios y 26 de integración, 161 s (antes de la fase, ~70 s) |
+| Compose, `make demo-up demo demo-down` | ✅ 5/5 |
+| Lab: `make lab-up`, `make rollout-operator` y `make platform-restart` en `bss` y `cdr` | ✅ Los seis procesos en vivo en los dos clusters |
+| `make lab-demo-k8s` | ✅ 8/8 (4, 18, 9, 11, 8, 10, 41 y 14 comprobaciones), 12 min |
+| Logs del Watcher de `bss` y `cdr` (últimas 200 líneas) | ✅ Ni «error fatal» ni excepciones |
+
+**El tiempo en la CI:** el trabajo que lanza `make it` tiene un límite de 30 minutos; en local pasa de ~1 a ~3 minutos,
+así que cabe de sobra. `PlatformLiveIT` tarda menos de un minuto (27-38 s), así que corre en cada push (decisión 4). El
+tiempo real en GitHub se verá en la primera ejecución tras publicar.
+
+**Lo que queda, fuera de esta fase:**
+
+- **La ventana del riesgo conocido** (A6, §9.9): en vivo, una versión puede clasificarse sin el suelo del wire de su
+  instante, y esa clasificación es la que queda (el lote no republica el mismo `eventId`). Documentada; arreglarla
+  sería una fase aparte, si hace falta.
+- **Cómo refresca el assessor en vivo el libro de rollouts:** con un solo `poll` de 100 ms cuando llega un hecho. En
+  `AssessorLiveIT` y `PlatformLiveIT` ha bastado siempre, pero no está garantizado que traiga todo lo pendiente; si un
+  día A2 falla de forma intermitente, es lo primero que hay que mirar.

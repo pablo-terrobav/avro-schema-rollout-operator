@@ -146,10 +146,15 @@ make it             # además, los tests de integración (Testcontainers: Kafka 
 
 **Los tests:**
 
-- **Unitarios** (`core`, `operator`): los motores, con volcados reales de `_schemas` como fixtures, y las piezas puras
-  del operador (`GovernanceManifests`, `RolloutReconciliation`).
+- **Unitarios** (`contract`, `core`, `operator`, `runtime`): el historial de los contratos, los motores con volcados
+  reales de `_schemas` como fixtures, las piezas puras del operador (`GovernanceManifests`, `RolloutReconciliation`) y
+  la señal de parada de los procesos en vivo (`Stop`).
 - **Integración** (`runtime`, `*IT`): cada proceso contra un Kafka y un Schema Registry reales, en Docker, con las
-  mismas imágenes que Compose (`.env`).
+  mismas imágenes que Compose (`.env`). En modo «una vez» y **en vivo**: el assessor y el Watcher en su hilo
+  (`AssessorLiveIT`, que comprueba además que el vivo y el lote publican lo mismo, y `WatcherLiveIT`), y los seis a la
+  vez con un rollout hasta `COMPLETED` por la vigilancia (`PlatformLiveIT`). Cada clase usa su propio cluster lógico
+  (un prefijo en sus topics y subjects): `LabContainers.cluster()` falla si dos piden el mismo. `make it` tarda unos
+  tres minutos.
 - **De extremo a extremo**: las demostraciones de las rutas 1 y 2.
 
 **El CI** ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) ejecuta lo mismo con los mismos objetivos:
