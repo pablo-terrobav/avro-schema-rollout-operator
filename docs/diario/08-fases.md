@@ -19,13 +19,17 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 2 | Reorganizar el Java (paquetes por proceso, partir `RolloutEngine`, correcciones C-1 a C-6) | ✅ Hecha (2026-11-21) |
 | 3 | Modo Docker Compose y demostraciones autoverificables | ✅ Hecha (2026-11-21) |
 | 4 | Lab de Strimzi portable y operador de Kubernetes (4a: lab y plataforma dentro del cluster; 4b: operador) | ✅ Completada (2026-11-21) |
-| 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
-| 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
+| 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-22), sin publicar |
+| 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-22), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
 | 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | ✅ Hecha el 2026-12-10 (diseño y pasos 9.1 a 9.6) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
+
+> **Errata corregida el 2026-12-10:** las fases 5 y 6 aparecían como hechas el 2026-11-23, pero se terminaron el
+> 2026-11-22. Lo dice git: el primer commit (`e604edc`, paso 5.6) ya incluye la CI y la licencia, y el de la fase 6
+> (`226cf6b`) es del mismo día. La cabecera de la fase 5 seguía además en «diseño en revisión».
 
 ---
 
@@ -921,7 +925,7 @@ kubectl get sgov,srol,sack,swaiv -A           # (KUBECONFIG=.lab/kubeconfig) los
 - **Helm, *admission webhook* y aprobación como recurso** (§4.9), y el nombre definitivo del grupo: fase 5.
 - `cdr` en kind, y los escenarios 04-18 en kind, siguen sin probar (§4.16).
 
-## Fase 5: puerta de entrada para GitHub (🔍 diseño en revisión)
+## Fase 5: puerta de entrada para GitHub (✅ 2026-11-22)
 
 > Diseño propuesto el 2026-11-21. Las decisiones abiertas están en §5.9. No hay código hasta que se revisen. Esta
 > fase **prepara** el repositorio para publicarlo; publicarlo (crear el repositorio en GitHub y subirlo) es un paso
@@ -1300,7 +1304,7 @@ coincidencia.**
 Límite: no revisa el contenido de la historia de git, solo sus autores. No hace falta mientras el primer commit (5.6)
 salga limpio y el hook esté puesto desde el principio.
 
-### 5.16 Paso 5.5 (2/2): el CI, diseño (acordado 2026-11-23)
+### 5.16 Paso 5.5 (2/2): el CI, diseño (acordado 2026-11-22)
 
 Un workflow, `.github/workflows/ci.yml`, con tres trabajos en `ubuntu-latest`. **Cada trabajo llama a objetivos de
 `make`**, los mismos que en local: lo que falle en el CI se reproduce en la máquina (la detección de Docker de §5.12
@@ -1312,7 +1316,7 @@ usa el Docker del runner sin tocar nada).
 | `compose` | Push a `main` y PR, en paralelo con `build` | `make demo-up demo`; siempre `make demo-down` al final | `make ci-diagnostics`: logs de los seis procesos y el buzón | ~8 min |
 | `kind` | A mano (`workflow_dispatch`) y semanal (`schedule`) | `kind`, `kubectl` y `helm` con versión fija; `make lab-up operator cluster-all C=bss rollout-operator governance C=bss lab-demo-k8s` | `make ci-diagnostics`: recursos, pods, eventos y logs de la plataforma y del operador | ~20 min |
 
-**Decisiones (2026-11-23):**
+**Decisiones (2026-11-22):**
 
 | # | Decisión | Respuesta |
 |---|---|---|
@@ -1331,7 +1335,7 @@ el chart.
 **Límite:** el workflow no se ejecuta de verdad hasta que el repositorio se suba. Lo que se valida antes es el YAML
 (`actionlint`) y los comandos de cada trabajo en local; el runner puede tener diferencias que aquí no se ven.
 
-### 5.17 Paso 5.5 (2/2): el CI, hecho (✅ 2026-11-23)
+### 5.17 Paso 5.5 (2/2): el CI, hecho (✅ 2026-11-22)
 
 | Qué | Resultado |
 |---|---|
@@ -1361,7 +1365,7 @@ privado; con uno público hay más) y los permisos de Linux sobre los volúmenes
 **Paso 5.5 hecho.** Queda el 5.6: `git init` con el correo del repositorio, el hook de privacidad y el primer commit,
 sin subir nada.
 
-### 5.18 Paso 5.6: el repositorio git (✅ 2026-11-23)
+### 5.18 Paso 5.6: el repositorio git (✅ 2026-11-22)
 
 - **`git init`** con la rama `main`, en la carpeta de siempre (su nombre local no cambia; el del repositorio en
   GitHub será `avro-schema-rollout-operator`).
@@ -1380,7 +1384,7 @@ sin subir nada.
 **Fase 5 hecha.** Quedan fuera, para después: el chart de Helm, la primera ejecución real del CI (al subir el
 repositorio) y borrar el perfil de Colima `strimzi-lab`.
 
-## Fase 6: chart de Helm para el operador (✅ 2026-11-23)
+## Fase 6: chart de Helm para el operador (✅ 2026-11-22)
 
 ### 6.1 Objetivo
 
@@ -1408,7 +1412,7 @@ en kind (no hay ninguna publicada).
 (configuración de cada cluster de Kafka, del equipo de plataforma). **Queda para después:** publicar la imagen y el
 chart (al subir el repositorio) y restringir el operador a unos namespaces (exige código).
 
-### 6.4 Decisiones (2026-11-23)
+### 6.4 Decisiones (2026-11-22)
 
 | # | Decisión | Respuesta |
 |---|---|---|
