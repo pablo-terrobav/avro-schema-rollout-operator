@@ -99,8 +99,8 @@ public final class AssessmentEngine {
     private final String version;
     private final Map<String, TreeMap<Integer, Entry>> versions = new HashMap<>();
     private final Map<String, String> subjectCompat = new HashMap<>();
-    /** Clasificación frente a las versiones vivas, por "subject#versión": la usa el juicio del wire. */
-    private final Map<String, ChangeClassification> liveClass = new HashMap<>();
+    /** Clasificación frente a lo que está en uso ({@code vsInUse}), por "subject#versión": la usa el juicio del wire. */
+    private final Map<String, ChangeClassification> inUseClass = new HashMap<>();
     private final Map<String, Window> windows = new HashMap<>();
     private final RolloutCoverage coverage;
     private final WireTimeline.Floors floors;
@@ -131,9 +131,9 @@ public final class AssessmentEngine {
         return subject == null ? null : coverage.activeRollout(subject, f.getHeader().getOccurredAt()).orElse(null);
     }
 
-    /** Clasificación de la versión frente a las versiones vivas cuando se registró, si se ha evaluado. */
-    public java.util.Optional<ChangeClassification> liveClassOf(String subject, int version) {
-        return java.util.Optional.ofNullable(liveClass.get(subject + "#" + version));
+    /** Clasificación de la versión frente a lo que estaba en uso cuando se registró ({@code vsInUse}), si se ha evaluado. */
+    public java.util.Optional<ChangeClassification> inUseClassOf(String subject, int version) {
+        return java.util.Optional.ofNullable(inUseClass.get(subject + "#" + version));
     }
 
     public List<SchemaAssessment> onFact(SchemaFact f, long observedAt) {
@@ -149,7 +149,8 @@ public final class AssessmentEngine {
                 Schema schema = parse(v.getSchemaText());
                 String force = effectiveCompat(subject);
                 Result r = assess(subject, schema, v.getVersion(), known, f.getHeader().getOccurredAt());
-                liveClass.put(subject + "#" + v.getVersion(), r.live().getChangeClass());
+                inUseClass.put(subject + "#" + v.getVersion(),
+                        r.inUse() != null ? r.inUse().getChangeClass() : r.live().getChangeClass());
                 String rollout = rolloutAt(subject, f);
                 out.add(classified(f, observedAt, v.getVersion(), v.getSchemaId(), v.getContentFingerprint(),
                         false, force, r, rollout));

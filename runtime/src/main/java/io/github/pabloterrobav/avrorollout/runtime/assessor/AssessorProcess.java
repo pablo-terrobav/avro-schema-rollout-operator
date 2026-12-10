@@ -54,9 +54,12 @@ public final class AssessorProcess {
         WireTimeline timeline = new WireTimeline();
         AssessmentEngine engine = new AssessmentEngine(cfg.cluster(), Build.VERSION, ledger, timeline.floors());
         // Juicios sobre el wire (PREMATURE_SCHEMA_USE, SUBJECT_FLOOR_CHANGED): leen lineagefacts y la clasificación del motor
-        WireAssessor wire = new WireAssessor(cfg.cluster(), Build.VERSION, engine::liveClassOf, ledger);
+        WireAssessor wire = new WireAssessor(cfg.cluster(), Build.VERSION, engine::inUseClassOf, ledger);
         // Juicios sobre el ciclo de vida de los tenant topics (topicfacts) cruzado con el lineage y los rollouts
         TopicAssessor topics = new TopicAssessor(cfg.cluster(), Build.VERSION, ledger);
+        // El observedAt de cada juicio es el del hecho juzgado (cuándo lo vio el watcher o el sampler), no el de esta
+        // evaluación: reevaluar el historial (al subir el ruleset) no lo hace parecer reciente, y el notificador no vuelve
+        // a avisar de lo antiguo (docs/diario/08 §8.15, opción b)
         int[] count = {0, 0, 0}; // hechos, publicadas, ya existían
         try (var producer = EventPublisher.to(Clients.assessmentsProducer(cfg), cfg.assessmentsTopic())
                      .skipping(already, a -> a.getHeader().getEventId());
@@ -75,7 +78,7 @@ public final class AssessorProcess {
             backlog.sort(Comparator.comparingLong(f -> f.getHeader().getOccurredAt().toEpochMilli()));
             backlog.forEach(f -> {
                 count[0]++;
-                publish(cfg, producer, already, engine.onFact(f, System.currentTimeMillis()), count);
+                publish(cfg, producer, already, engine.onFact(f, f.getHeader().getObservedAt().toEpochMilli()), count);
             });
             // Después de los hechos del SR (las versiones ya están clasificadas): los hechos del wire y los de topics,
             // mezclados por momento (el borrado de un topic se juzga con los consumidores vinculados en ese instante)
@@ -109,7 +112,8 @@ public final class AssessorProcess {
                         refreshLedger(rollouts, ledger);
                         if (r.value() != null) {
                             count[0]++;
-                            publish(cfg, producer, already, engine.onFact(r.value(), System.currentTimeMillis()), count);
+                            publish(cfg, producer, already, engine.onFact(r.value(),
+                                    r.value().getHeader().getObservedAt().toEpochMilli()), count);
                         }
                     }
                     // hechos nuevos del wire: el libro al día (READY/rollback) antes de juzgar
@@ -145,12 +149,13 @@ public final class AssessorProcess {
 
     private static void handleLive(ProcessConfig cfg, EventPublisher<SchemaAssessment> producer,
                                    Set<String> already, WireAssessor wire, TopicAssessor topics, Item i, int[] count) {
-        long now = System.currentTimeMillis();
         if (i.lineage() != null) {
             topics.onLineageFact(i.lineage());
-            publish(cfg, producer, already, wire.onLineageFact(i.lineage(), now), count);
+            publish(cfg, producer, already, wire.onLineageFact(i.lineage(),
+                    i.lineage().getHeader().getObservedAt().toEpochMilli()), count);
         } else {
-            publish(cfg, producer, already, topics.onTopicFact(i.topic(), now), count);
+            publish(cfg, producer, already, topics.onTopicFact(i.topic(),
+                    i.topic().getHeader().getObservedAt().toEpochMilli()), count);
         }
     }
 

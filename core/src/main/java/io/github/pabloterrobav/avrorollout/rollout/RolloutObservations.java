@@ -29,7 +29,8 @@ import platform.schemaecosystem.v1.rolloutevents.RolloutViolationDetected;
  */
 public final class RolloutObservations {
 
-    private record Observed(String contentFingerprint, ChangeClassification vsLive) {
+    /** {@code changeClass}: la de {@code vsInUse} (C-2, docs/diario/08 §8.8), o la de {@code vsLive} si no la trae. */
+    private record Observed(String contentFingerprint, ChangeClassification changeClass) {
     }
 
     private final RolloutProjection projection;
@@ -56,8 +57,8 @@ public final class RolloutObservations {
         }
         if (a.getSchemaChangeClassified() != null) {
             var c = a.getSchemaChangeClassified();
-            classified.put(subject + "#" + c.getVersion(),
-                    new Observed(c.getContentFingerprint(), c.getVsLive().getChangeClass()));
+            var cls = c.getVsInUse() != null ? c.getVsInUse().getChangeClass() : c.getVsLive().getChangeClass();
+            classified.put(subject + "#" + c.getVersion(), new Observed(c.getContentFingerprint(), cls));
             return List.of();
         }
         if (a.getHeader().getEventType() != AssessmentType.COMPAT_WINDOW_CLOSED || a.getCompatWindowClosed() == null) {
@@ -72,7 +73,7 @@ public final class RolloutObservations {
             }
             for (int i = versions.size() - 1; i >= 0; i--) {
                 Observed o = classified.get(subject + "#" + versions.get(i));
-                if (o != null && o.vsLive() == ChangeClassification.BACKWARD_ONLY) {
+                if (o != null && o.changeClass() == ChangeClassification.BACKWARD_ONLY) {
                     int v = versions.get(i);
                     out.addAll(one(events.event(s.rolloutId(), subject, RolloutEventType.ROLLOUT_ANNOUNCED,
                             a.getHeader().getEventId(), a.getHeader().getEventId(), now,

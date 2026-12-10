@@ -16,6 +16,7 @@ import io.github.pabloterrobav.avrorollout.rollout.model.RolloutState.Status;
 import io.github.pabloterrobav.avrorollout.watcher.SchemasProjection;
 import org.apache.avro.Schema;
 import org.junit.jupiter.api.Test;
+import platform.schemaecosystem.v1.assessments.ChangeClassification;
 import platform.schemaecosystem.v1.assessments.SchemaAssessment;
 import platform.schemaecosystem.v1.rolloutevents.AckType;
 import platform.schemaecosystem.v1.rolloutevents.RolloutEvent;
@@ -128,6 +129,44 @@ class RolloutEngineTest {
         assertTrue(announced.getRolloutAnnounced().getContentFingerprint() != null);
         assertEquals(Status.AWAITING_CONSUMERS, e.state(id).status());
         assertEquals(announced.getRolloutAnnounced().getAssessmentEventId(), announced.getHeader().getCausationId());
+    }
+
+    /** Las evaluaciones con la clasificación de la v2 de accountcreated cambiada por {@code change}. */
+    private static List<SchemaAssessment> withV2(java.util.function.UnaryOperator<
+            platform.schemaecosystem.v1.assessments.SchemaChangeClassified> change) throws IOException {
+        return assessments().stream().map(a -> {
+            var c = a.getSchemaChangeClassified();
+            if (c == null || !SUBJECT.equals(a.getSubjectName()) || c.getVersion() != 2) {
+                return a;
+            }
+            return SchemaAssessment.newBuilder(a).setSchemaChangeClassified(change.apply(c)).build();
+        }).toList();
+    }
+
+    @Test
+    void elAnuncioDecideConVsInUseNoConVsLive() throws IOException {
+        // C-2 (docs/diario/08 §8.8): si frente a lo que está en uso la v2 es FULL, no hay nada que anunciar
+        var e = engine(NO_NOTICE);
+        String id = requested(e, T0);
+        var events = feed(e, withV2(c -> {
+            assertEquals(ChangeClassification.BACKWARD_ONLY, c.getVsInUse().getChangeClass(), "el motor ya lo rellena");
+            return platform.schemaecosystem.v1.assessments.SchemaChangeClassified.newBuilder(c)
+                    .setVsInUse(platform.schemaecosystem.v1.assessments.InUseComparison.newBuilder(c.getVsInUse())
+                            .setChangeClass(ChangeClassification.FULL).build()).build();
+        }));
+        assertTrue(events.isEmpty());
+        assertEquals(Status.APPROVED, e.state(id).status());
+    }
+
+    @Test
+    void sinVsInUseElAnuncioUsaVsLive() throws IOException {
+        // una evaluación sin vsInUse (esquema ilegible): se usa vsLive, como antes
+        var e = engine(NO_NOTICE);
+        requested(e, T0);
+        var events = feed(e, withV2(c -> platform.schemaecosystem.v1.assessments.SchemaChangeClassified.newBuilder(c)
+                .setVsInUse(null).build()));
+        assertEquals(1, events.size());
+        assertEquals(RolloutEventType.ROLLOUT_ANNOUNCED, events.get(0).getHeader().getEventType());
     }
 
     @Test

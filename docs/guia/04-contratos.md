@@ -27,7 +27,7 @@ puede leer el actual (lo que exige `FORWARD_TRANSITIVE`).
   contrato llega en orden a la misma partición, venga del Schema Registry, del lineage o de los topics. En rollouts y
   avisos, el `rolloutId`.
 - **Una cabecera común** (`header`): `eventId`, `eventType`, `occurredAt` (cuándo pasó), `observedAt` (cuándo lo vio el
-  proceso), `source`, `sourcePosition` (de dónde sale: `_schemas@bss:0:17`), `correlationId` y `causationId` (el
+  proceso; en `assessments`, cuándo se vio el hecho juzgado, así una reevaluación no parece reciente), `source`, `sourcePosition` (de dónde sale: `_schemas@bss:0:17`), `correlationId` y `causationId` (el
   evento que lo provocó).
 - **`eventId` determinista** (UUIDv5) a partir de lo que identifica al evento. Releer la fuente da los mismos ids: no
   hay duplicados aunque un proceso se relance.

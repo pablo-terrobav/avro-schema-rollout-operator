@@ -22,7 +22,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
-| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); pasos 8.1 a 8.3 hechos el 2026-12-10 |
+| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); pasos 8.1 a 8.4 hechos el 2026-12-10 |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2143,3 +2143,37 @@ nuevas.
   notificador mire el `occurredAt` (cuándo pasó el cambio). **Pendiente de decidir.**
 - En vivo queda la ventana pequeña de §8.13: un hecho del wire de un instante anterior al registro que aún no se ha
   leído cuando se clasifica.
+
+### 8.15 Paso 8.4: el anuncio y el juicio del wire usan `vsInUse` (✅ 2026-12-10)
+
+**Lo que se hizo:**
+
+- **El anuncio del coordinador** (`RolloutObservations`) decide con la clase de `vsInUse`, y con la de `vsLive` si la
+  evaluación no la trae (esquema ilegible).
+- **El juicio del wire** (`WireAssessor`, `PREMATURE_SCHEMA_USE`): el motor le da la clase de `vsInUse`
+  (`liveClassOf` pasa a llamarse `inUseClassOf`, también en la interfaz `VersionClasses`).
+
+**Cómo se probó:** dos tests nuevos en `RolloutEngineTest` con las evaluaciones del volcado real: si `vsInUse` dice
+FULL, no se anuncia aunque `vsLive` diga BACKWARD_ONLY; sin `vsInUse`, se anuncia con `vsLive`. Todo el proyecto:
+✅ 225 tests.
+
+**Lo encontrado:** los fallos raros de compilación de estos pasos («Unresolved compilation problems»,
+`NoClassDefFoundError`) eran del **IDE**, que compila en la misma carpeta `target/` que Maven. Con `mvn clean test`
+desaparecen.
+
+**Que el notificador no vuelva a avisar del historial al subir el ruleset** (§8.14). Mirarlo de cerca
+mostró que no hay arreglo gratis: el notificador descarta lo que tiene más de 24 h (`notify.assessmentMaxAgeHours`),
+y el reloj que se elija decide qué se pierde:
+
+| Opción | Qué se pierde |
+|---|---|
+| (a) `occurredAt` (cuándo pasó el cambio) | Un `PREMATURE_SCHEMA_USE` cuyo primer mensaje es de hace más de 24 h (el `occurredAt` de un juicio del wire es el timestamp del mensaje), y lo que ocurra con el assessor caído más de 24 h |
+| (b) El `observedAt` del hecho juzgado (cuándo lo vio el watcher o el sampler) en lugar del del assessor | Solo lo que ocurra con el assessor caído más de 24 h |
+| (c) Recordar qué violaciones ya se avisaron (regla, subject, versión y hecho de origen), sin depender del ruleset | Nada, pero es más trabajo: el notificador tiene que leer lo ya avisado, y el resumen agrupado (digest) también |
+
+> **Decidido el 2026-12-10: la opción (b).** El assessor pone en cada evaluación el `observedAt` del hecho que juzga
+> (de `schemafacts`, `lineagefacts` o `topicfacts`), no el de su reloj. Una reevaluación del historial conserva la
+> fecha original y el notificador no la toma por reciente. Lo que se acepta perder: lo que pase con el assessor caído
+> más de 24 h. La guía (`04-contratos.md`) lo dice en la convención de la cabecera. No tiene test unitario (es el
+> cableado del proceso): se comprobará en el lab en el paso 8.6, donde el despliegue con el ruleset 3 reevalúa todo el
+> historial y **no debe** salir ningún aviso de violaciones antiguas.

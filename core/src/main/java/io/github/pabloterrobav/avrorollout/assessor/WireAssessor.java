@@ -40,7 +40,8 @@ public final class WireAssessor {
 
     /** Lo que el juicio necesita saber de la clasificación de cada versión (lo aporta {@link AssessmentEngine}). */
     public interface VersionClasses {
-        Optional<ChangeClassification> liveClassOf(String subject, int version);
+        /** La clase de {@code vsInUse} de la versión (C-2, docs/diario/08 §8.8). */
+        Optional<ChangeClassification> inUseClassOf(String subject, int version);
     }
 
     private static final String COMPONENT = "avro-assessor";
@@ -78,7 +79,7 @@ public final class WireAssessor {
                 }
                 live.computeIfAbsent(subject, s -> new HashMap<>()).put(a.getTenant() + "#" + a.getSchemaId(), a.getVersion());
                 Instant at = a.getFirstSeenAt();
-                if (classes.liveClassOf(subject, a.getVersion()).orElse(null) == ChangeClassification.BACKWARD_ONLY
+                if (classes.inUseClassOf(subject, a.getVersion()).orElse(null) == ChangeClassification.BACKWARD_ONLY
                         && coverage.readyRollout(subject, a.getVersion(), at).isEmpty()) {
                     var details = new TreeMap<String, String>(Map.of("tenant", a.getTenant(),
                             "schemaId", String.valueOf(a.getSchemaId()), "firstSeenAt", at.toString(),
