@@ -22,7 +22,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
-| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); pasos 8.1 a 8.4 hechos el 2026-12-10 |
+| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); pasos 8.1 a 8.5 hechos el 2026-12-10; falta la prueba en el lab (8.6) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2177,3 +2177,20 @@ y el reloj que se elija decide qué se pierde:
 > más de 24 h. La guía (`04-contratos.md`) lo dice en la convención de la cabecera. No tiene test unitario (es el
 > cableado del proceso): se comprobará en el lab en el paso 8.6, donde el despliegue con el ruleset 3 reevalúa todo el
 > historial y **no debe** salir ningún aviso de violaciones antiguas.
+
+### 8.16 Paso 8.5: los avisos y la guía (✅ 2026-12-10)
+
+**Lo que se hizo:**
+
+- **Los avisos de evaluación** (`TemplateRenderer`), individuales y en resumen, muestran los detalles de `vsInUse` con
+  nombres legibles: «lectores comparados», «versiones de los lectores», «datos comparados», «versiones de los datos»,
+  «rollout que movió la base», «borradas por encima de la base». En el resumen, los detalles pasan de `clave=valor` a
+  `clave: valor`, como en el aviso individual. El mensaje de cada regla ya decía contra qué se comparó (paso 8.3).
+- **Las pistas de «qué hacer»:** `BREAKING_CHANGE` añade que, si solo choca con mensajes antiguos que siguen en el
+  topic, podrá coordinarse con un rollout cuando caduquen; `SOFT_DELETE_BYPASS` explica que se borró una versión que
+  aún podía tener lectores.
+- **Guía:** `04-contratos.md` explica `vsInUse` (las dos mitades, la base, el suelo y qué pasa sin información), las
+  tres reglas con su significado nuevo y el ruleset 3; `02-como-funciona.md` lo resume en la descripción del assessor.
+
+**Cómo se probó:** un test nuevo en `AssessmentNotificationPlannerTest` con un `BREAKING_CHANGE` y sus detalles: el
+texto lleva las etiquetas y la pista nueva. Todo el proyecto: ✅ 226 tests.

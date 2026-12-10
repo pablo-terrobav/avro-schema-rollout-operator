@@ -87,6 +87,21 @@ class AssessmentNotificationPlannerTest {
         assertEquals(text, TemplateRenderer.render(x.get(0).template(), x.get(0).params()), "determinista");
     }
 
+    @Test
+    void elAvisoDeUnCambioDiceContraQueSeComparo() {
+        // C-2 (docs/diario/08 §8.7): los detalles de vsInUse, con nombres legibles
+        var a = assessment("BREAKING_CHANGE", Severity.CRITICAL, "sales", Map.of(
+                "readers", "base del rollout r1 desde la v2", "readersComparedWith", "[2]",
+                "data", "suelo del wire desde la v1", "dataComparedWith", "[1, 2]", "baseRollout", "r1"),
+                NOW.minusSeconds(60), io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS);
+        var r = PLANNER.plan(a, NOW).get(0);
+        var text = TemplateRenderer.render(r.template(), r.params()).text();
+        assertTrue(text.contains("lectores comparados: base del rollout r1 desde la v2"), text);
+        assertTrue(text.contains("datos comparados: suelo del wire desde la v1"), text);
+        assertTrue(text.contains("versiones de los datos: [1, 2]"), text);
+        assertTrue(text.contains("mensajes antiguos que siguen en el topic"), "la pista de BREAKING_CHANGE: " + text);
+    }
+
     // ---- agrupación por subject, destinatario y ventana ---------------------------------------------
 
     private static SchemaAssessment warn(String rule, String subjectName, Instant at, String id, Map<String, String> details) {

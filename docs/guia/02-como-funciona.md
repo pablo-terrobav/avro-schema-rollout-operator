@@ -30,7 +30,7 @@ propia identidad de Kafka (mTLS y ACLs: solo puede escribir en su topic). No se 
 | **watcher** | Lee `_schemas` desde el principio, sin consumer group, y mantiene una proyección del Schema Registry. Cada cambio (versión registrada, borrada, compatibilidad cambiada…) es un hecho. Sobrevive a la compactación de `_schemas`: detecta huecos y, si arranca sin historia, publica una foto en lugar de inventar transiciones |
 | **lineage** | Pregunta a Kafka quién consume (groups y sus asignaciones) y quién produce (ACL, `describeProducers`) cada topic de tenant. Su *sampler* lee los primeros bytes de los mensajes para saber qué versiones viajan de verdad |
 | **topics** | Vigila altas, bajas y cambios de configuración de los topics de tenant |
-| **assessor** | Juzga los hechos: clasifica cada versión nueva (FULL, BACKWARD_ONLY, BREAKING…) frente a las anteriores y aplica las reglas de política |
+| **assessor** | Juzga los hechos: clasifica cada versión nueva (FULL, BACKWARD_ONLY, BREAKING…) frente a las anteriores que siguen en uso (lectores y mensajes en los topics, [4](04-contratos.md#assessments-los-juicios)) y aplica las reglas de política |
 | **coordinator** | Lleva los rollouts. Valida las órdenes, anuncia, evalúa los acks, vigila plazos, el wire y la monitorización |
 | **notifier** | Decide a quién avisar de qué, redacta el aviso y lo entrega (con reintentos). En el lab, el canal es un buzón en ficheros |
 

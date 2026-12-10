@@ -82,19 +82,31 @@ Es observación, con nivel de confianza y evidencias, no certeza: lo que la meta
 
 | Tipo | Qué cuenta |
 |---|---|
-| `SCHEMA_CHANGE_CLASSIFIED` | La clasificación de una versión nueva (`FULL`, `BACKWARD_ONLY`, `FORWARD_ONLY`, `BREAKING`, `NO_BASELINE`) frente a la anterior, a las vivas y a todas (incluidas las borradas), con los motivos y el rollout que la cubre, si lo hay |
+| `SCHEMA_CHANGE_CLASSIFIED` | La clasificación de una versión nueva (`FULL`, `BACKWARD_ONLY`, `FORWARD_ONLY`, `BREAKING`, `NO_BASELINE`) frente a la anterior (`vsPrevious`), a las vivas (`vsLive`), a todas incluidas las borradas (`vsAll`) y a **lo que está en uso** (`vsInUse`, la que deciden las reglas: abajo), con los motivos y el rollout que la cubre, si lo hay |
 | `POLICY_VIOLATION_DETECTED` | Una regla incumplida, con gravedad (`INFO`, `WARNING`, `CRITICAL`) |
 | `COMPAT_WINDOW_CLOSED` | Una ventana fuera de política (p. ej. BACKWARD) se abrió y se cerró: cuánto duró y qué se registró dentro |
 | `SUBJECT_FLOOR_CHANGED` | El suelo del subject (la versión más antigua que queda en los topics) cambia |
 
-Un juicio no es un hecho: lleva la versión de las reglas (`rulesetVersion`) y los eventos en los que se basa, y se
-puede recalcular.
+Un juicio no es un hecho: lleva la versión de las reglas (`rulesetVersion`, hoy la 3) y los eventos en los que se
+basa, y se puede recalcular.
+
+**Lo que está en uso (`vsInUse`).** Una versión nueva puede romper dos cosas, y cada una se compara con un conjunto
+distinto, el que había en el instante en que se registró:
+
+| Mitad | Pregunta | Se compara con | Si no se sabe |
+|---|---|---|---|
+| `readers` | ¿Los consumidores de hoy leerán los datos nuevos? (FORWARD) | Las vivas desde la **base**: la versión del último rollout `COMPLETED` del subject, que certifica que nadie lee ya con una anterior | Todas las vivas |
+| `data` | ¿Los consumidores actualizados leerán los mensajes que quedan en el topic? (BACKWARD) | Todas las versiones, también las borradas, desde el **suelo del wire** | Las vivas y las borradas por encima de la base |
+
+Así, tras un rollout BACKWARD completado, los cambios siguientes no se comparan con lectores que ya no pueden existir,
+y borrar las versiones de debajo de la base es limpieza. Cada mitad dice de dónde sale (`basis`: `COMPLETED_ROLLOUT`,
+`WIRE_FLOOR` o `ALL_LIVE`), y los avisos lo cuentan. El porqué, en el diario de la [fase 8](../diario/08-fases.md).
 
 | Regla | Gravedad | Cuándo salta |
 |---|---|---|
-| `UNANNOUNCED_BACKWARD_CHANGE` | WARNING | Una versión `BACKWARD_ONLY` sin un rollout aprobado que la cubra |
-| `BREAKING_CHANGE` | CRITICAL | Una versión incompatible en los dos sentidos |
-| `SOFT_DELETE_BYPASS` | CRITICAL | Pasa frente a las versiones vivas, pero no frente a todas: alguien borró una para que no se comparase |
+| `UNANNOUNCED_BACKWARD_CHANGE` | WARNING | Una versión `BACKWARD_ONLY` frente a lo que está en uso, sin un rollout aprobado que la cubra |
+| `BREAKING_CHANGE` | CRITICAL | Una versión incompatible en los dos sentidos frente a lo que está en uso |
+| `SOFT_DELETE_BYPASS` | CRITICAL | Pasa frente a los lectores en uso, pero no contando las versiones borradas por encima de la base: alguien borró una que aún podía tener lectores para que no se comparase |
 | `COMPAT_DRIFT` | WARNING / CRITICAL | La compatibilidad deja de ser `FORWARD*` o `FULL*` (CRITICAL si es `NONE`). Bajar el subject a BACKWARD con un rollout aprobado es la excepción autorizada |
 | `SUBJECT_WITHOUT_EXPLICIT_COMPAT` | WARNING | Una versión en un subject sin compatibilidad propia: depende de la global |
 | `PREMATURE_SCHEMA_USE` | CRITICAL | En el wire aparece una versión `BACKWARD_ONLY` antes de que su rollout llegue a READY |

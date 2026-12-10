@@ -91,7 +91,7 @@ public final class TemplateRenderer {
         StringBuilder details = new StringBuilder();
         new java.util.TreeMap<>(p).forEach((k, v) -> {
             if (k.startsWith("detail.")) {
-                details.append("\n- ").append(k.substring(7)).append(": ").append(v);
+                details.append("\n- ").append(label(k.substring(7))).append(": ").append(v);
             }
         });
         return new Rendered("[Evaluación] " + p.getOrDefault("severity", "?") + " " + rule + ": " + subject,
@@ -110,7 +110,7 @@ public final class TemplateRenderer {
             StringBuilder det = new StringBuilder();
             new java.util.TreeMap<>(p).forEach((k, v) -> {
                 if (k.startsWith(pre + "detail.")) {
-                    det.append(det.length() == 0 ? "" : ", ").append(k.substring((pre + "detail.").length())).append('=').append(v);
+                    det.append(det.length() == 0 ? "" : ", ").append(label(k.substring((pre + "detail.").length()))).append(": ").append(v);
                 }
             });
             if (det.length() > 0) {
@@ -131,14 +131,27 @@ public final class TemplateRenderer {
                 text.toString());
     }
 
+    /** Nombre legible de un detalle de los juicios de cambio (C-2, docs/diario/08 §8.7); los demás, tal cual. */
+    private static String label(String key) {
+        return switch (key) {
+            case "readers" -> "lectores comparados";
+            case "readersComparedWith" -> "versiones de los lectores";
+            case "data" -> "datos comparados";
+            case "dataComparedWith" -> "versiones de los datos";
+            case "baseRollout" -> "rollout que movió la base";
+            case "deletedAboveBase" -> "borradas por encima de la base";
+            default -> key;
+        };
+    }
+
     private static String hint(String rule) {
         return switch (rule) {
             case "PREMATURE_SCHEMA_USE" -> "Qué hacer: el productor debe revertir a la versión anterior o completar el rollout; los consumidores afectados pueden fallar al leer esta versión.";
             case "TOPIC_DELETED_WITH_CONSUMERS" -> "Qué hacer: comprueba que el borrado es intencionado; los consumidores vinculados se quedan sin su topic.";
             case "TENANT_ADDED_DURING_ROLLOUT" -> "Qué hacer: revisa si los consumidores del tenant nuevo deben ser participantes del rollout abierto.";
             case "UNANNOUNCED_BACKWARD_CHANGE" -> "Qué hacer: pide un rollout aprobado para este cambio o revierte la versión.";
-            case "BREAKING_CHANGE" -> "Qué hacer: la versión rompe a lectores y escritores; revierte o publica una versión mayor nueva.";
-            case "SOFT_DELETE_BYPASS" -> "Qué hacer: un soft delete evitó la comprobación FORWARD_TRANSITIVE; revisa el borrado y la versión.";
+            case "BREAKING_CHANGE" -> "Qué hacer: la versión rompe a lectores y escritores; revierte o publica una versión mayor nueva. Si solo choca con mensajes antiguos que siguen en el topic (mira «datos»), podrá coordinarse con un rollout cuando caduquen.";
+            case "SOFT_DELETE_BYPASS" -> "Qué hacer: se borró una versión que aún puede tener lectores (por encima de la base del último rollout completado) y eso coló el cambio; revisa el borrado y la versión.";
             case "COMPAT_DRIFT" -> "Qué hacer: restaura una compatibilidad FORWARD* o FULL*, salvo excepción coordinada con rollout.";
             case "SUBJECT_WITHOUT_EXPLICIT_COMPAT" -> "Qué hacer: fija la compatibilidad del subject explícitamente.";
             default -> "";
