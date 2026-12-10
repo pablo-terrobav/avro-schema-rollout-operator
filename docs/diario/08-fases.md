@@ -22,7 +22,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 5 | Puerta de entrada para GitHub (README, licencia, CI, reorganizar docs y escenarios) | ✅ Hecha (2026-11-23), sin publicar |
 | 6 | Chart de Helm para el operador | ✅ Hecha (2026-11-23), sin publicar |
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
-| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); pasos 8.1 y 8.2 hechos el 2026-12-10 |
+| 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | 🔧 En curso: diseño acordado (2026-12-10); pasos 8.1 a 8.3 hechos el 2026-12-10 |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2100,3 +2100,46 @@ nuevas.
   pequeña: un hecho del wire con un instante anterior al registro que todavía no se ha leído cuando se clasifica.
   Solo podría bajar el suelo si es de una versión vieja, lo que es raro: los mensajes nuevos suelen ser de versiones
   recientes.
+
+### 8.14 Paso 8.3: el motor calcula `vsInUse` y las reglas lo usan (✅ 2026-12-10)
+
+**Lo que se hizo:**
+
+- **`AssessmentEngine`** recibe, además del `RolloutCoverage`, el suelo del wire (`WireTimeline.Floors`), y para cada
+  versión registrada calcula `vsInUse` en el **instante del registro**:
+  - **lectores:** las versiones vivas desde la base (`lastCompleted`), o todas las vivas si no hay rollout completado.
+    Se comprueba en sentido FORWARD (lector la existente, escritor la nueva);
+  - **datos:** todas las versiones, borradas incluidas, desde el suelo del wire; sin datos del wire, las vivas y las
+    borradas por encima de la base. Sentido BACKWARD;
+  - `changeClass` combina las dos (los datos dicen BACKWARD, los lectores FORWARD); sin nada que comparar,
+    `NO_BASELINE`; si el esquema nuevo no se puede leer, `vsInUse` va a `null`.
+  - En las fotos de un arranque en frío (`STATE_OBSERVED`) también se calcula, con el instante de la foto.
+- **Las tres reglas deciden con `vsInUse`:** `UNANNOUNCED_BACKWARD_CHANGE` (BACKWARD_ONLY sin rollout aprobado),
+  `BREAKING_CHANGE` (BREAKING) y `SOFT_DELETE_BYPASS` (los lectores en uso son compatibles, pero contando las borradas
+  por encima de la base no). Los avisos dicen contra qué se comparó: `details` lleva `readers`, `data` (por ejemplo,
+  «base del rollout X desde la v2», «suelo del wire desde la v1», «todas las vivas desde la v1»),
+  `readersComparedWith`, `dataComparedWith`, `baseRollout`, y en `SOFT_DELETE_BYPASS` las versiones borradas que lo
+  provocan (`deletedAboveBase`), además de `vsLive` y `vsAll`.
+- **`rulesetVersion` pasa de 2 a 3** (`Rulesets.ASSESSMENTS`): cambia el significado de reglas existentes (D-92, D-119).
+- **`AssessorProcess`:** al arrancar carga **todo** `lineagefacts` en una `WireTimeline` antes de clasificar los hechos
+  del SR (y reutiliza esa lectura para los juicios del wire); en vivo, cada hecho nuevo del wire la actualiza.
+- `vsPrevious`, `vsLive` y `vsAll` se publican igual. El juicio del wire y el anuncio del coordinador aún usan `vsLive`:
+  es el paso 8.4.
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| Todos los tests anteriores, sin cambiar ninguna expectativa (salvo el número del ruleset en el test del notificador, que ahora usa la constante) | ✅ Incluidos los que clasifican los volcados reales del lab: sin rollouts completados ni datos del wire, el comportamiento no cambia |
+| `InUseRulesTest` (10), hechos construidos desde hechos reales del volcado: el caso del lab de §8.2 sin base (la v3 se denuncia) y con la base de la v2 (sale limpia, y `vsLive` sigue diciendo BACKWARD_ONLY); la base cuenta desde el `COMPLETED`, no antes; la base no tapa a un consumidor atrasado por cambios FORWARD (v3 añade `y`, v4 le da default, v5 lo quita: denunciada); borrar la v1 sin rollout completado sigue siendo `SOFT_DELETE_BYPASS` y por debajo de la base es limpieza; el caso del `fax` de §8.5 con mensajes v1 (`BREAKING`), sin ellos (`BACKWARD_ONLY`) y sin datos del wire (`BREAKING`); el texto de los detalles | ✅ 10/10 |
+| Todo el proyecto, `mvn clean test` | ✅ 223 tests (213 + 10) |
+
+**Lo encontrado:**
+
+- **Subir el ruleset vuelve a avisar del historial.** Al desplegar, el assessor republica todas las evaluaciones con
+  ids nuevos (es lo previsto, D-119). Pero el notificador decide si un juicio es reciente por su `observedAt`, que en
+  una reevaluación es «ahora»: **volverá a avisar una vez de todas las violaciones antiguas que sigan siéndolo**. Ya
+  pasó con el ruleset 2 (D-117). En el lab no importa; con avisos reales sería una avalancha. Arreglo posible: que el
+  notificador mire el `occurredAt` (cuándo pasó el cambio). **Pendiente de decidir.**
+- En vivo queda la ventana pequeña de §8.13: un hecho del wire de un instante anterior al registro que aún no se ha
+  leído cuando se clasifica.

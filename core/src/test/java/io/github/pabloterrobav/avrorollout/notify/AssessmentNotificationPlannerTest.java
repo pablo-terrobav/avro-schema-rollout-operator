@@ -44,7 +44,7 @@ class AssessmentNotificationPlannerTest {
     @Test
     void criticalAvisaAlOwnerDelDominioYAGobiernoYALosConsumidoresAfectados() {
         var a = assessment("PREMATURE_SCHEMA_USE", Severity.CRITICAL, "sales", Map.of("groups", "crm-sync,billing-app"),
-                NOW.minusSeconds(60), "2");
+                NOW.minusSeconds(60), io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS);
         var rs = PLANNER.plan(a, NOW);
         assertEquals(List.of("owner-sales", "platform-governance", "crm-sync", "billing-app"), to(rs));
         assertEquals(List.of(RecipientKind.OWNER, RecipientKind.GOVERNANCE, RecipientKind.PARTICIPANT, RecipientKind.PARTICIPANT),
@@ -55,29 +55,29 @@ class AssessmentNotificationPlannerTest {
     @Test
     void warningSoloAvisaAlOwnerYALosConsumidoresInfoANadie() {
         Instant later = NOW.plus(Duration.ofMinutes(30)); // ventana cerrada
-        var ev = assessment("TENANT_ADDED_DURING_ROLLOUT", Severity.WARNING, "sales", Map.of(), later.minusSeconds(1500), "2");
+        var ev = assessment("TENANT_ADDED_DURING_ROLLOUT", Severity.WARNING, "sales", Map.of(), later.minusSeconds(1500), io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS);
         assertEquals(List.of("owner-sales"), to(PLANNER.plan(List.of(ev), later)));
-        var del = assessment("TOPIC_DELETED_WITH_CONSUMERS", Severity.WARNING, "sales", Map.of("groups", "crm-sync"), later.minusSeconds(1500), "2");
+        var del = assessment("TOPIC_DELETED_WITH_CONSUMERS", Severity.WARNING, "sales", Map.of("groups", "crm-sync"), later.minusSeconds(1500), io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS);
         assertEquals(List.of("crm-sync", "owner-sales"), to(PLANNER.plan(List.of(del), later)), "un resumen por destinatario, en orden estable");
-        assertTrue(PLANNER.plan(List.of(assessment("UNBOUNDED_RETENTION", Severity.INFO, "sales", Map.of(), later.minusSeconds(1500), "2")), later).isEmpty());
+        assertTrue(PLANNER.plan(List.of(assessment("UNBOUNDED_RETENTION", Severity.INFO, "sales", Map.of(), later.minusSeconds(1500), io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS)), later).isEmpty());
     }
 
     @Test
     void sinDominioSoloGobierno() {
-        var a = assessment("COMPAT_DRIFT", Severity.WARNING, null, Map.of(), NOW.minus(Duration.ofMinutes(25)), "2");
+        var a = assessment("COMPAT_DRIFT", Severity.WARNING, null, Map.of(), NOW.minus(Duration.ofMinutes(25)), io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS);
         assertEquals(List.of("platform-governance"), to(PLANNER.plan(List.of(a), NOW.plus(Duration.ofMinutes(30)))));
     }
 
     @Test
     void elHistoricoAntiguoYOtroRulesetNoSeNotifican() {
-        assertTrue(PLANNER.plan(assessment("BREAKING_CHANGE", Severity.CRITICAL, "sales", Map.of(), NOW.minus(Duration.ofDays(3)), "2"), NOW).isEmpty());
+        assertTrue(PLANNER.plan(assessment("BREAKING_CHANGE", Severity.CRITICAL, "sales", Map.of(), NOW.minus(Duration.ofDays(3)), io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS), NOW).isEmpty());
         assertTrue(PLANNER.plan(assessment("BREAKING_CHANGE", Severity.CRITICAL, "sales", Map.of(), NOW.minusSeconds(5), "1"), NOW).isEmpty());
     }
 
     @Test
     void idsDeterministasYPlantillaConQueHacerYDetalles() {
         var a = assessment("PREMATURE_SCHEMA_USE", Severity.CRITICAL, "sales", Map.of("tenant", "nimbus", "groups", "crm-sync"),
-                NOW.minusSeconds(60), "2");
+                NOW.minusSeconds(60), io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS);
         var x = PLANNER.plan(a, NOW);
         var y = PLANNER.plan(a, NOW.plusSeconds(30));
         assertEquals(x.stream().map(NotificationRequest::notificationId).toList(), y.stream().map(NotificationRequest::notificationId).toList());
@@ -90,7 +90,7 @@ class AssessmentNotificationPlannerTest {
     // ---- agrupación por subject, destinatario y ventana ---------------------------------------------
 
     private static SchemaAssessment warn(String rule, String subjectName, Instant at, String id, Map<String, String> details) {
-        var a = assessment(rule, Severity.WARNING, "sales", details, at, "2");
+        var a = assessment(rule, Severity.WARNING, "sales", details, at, io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS);
         return SchemaAssessment.newBuilder(a).setSubjectName(subjectName)
                 .setHeader(EventHeader.newBuilder(a.getHeader()).setEventId(id).build()).build();
     }
@@ -126,7 +126,7 @@ class AssessmentNotificationPlannerTest {
         var a = warn("COMPAT_DRIFT", "bss.sales.quote.v1-value", t0.plusSeconds(10), "a1", Map.of());
         var b = warn("COMPAT_DRIFT", "bss.sales.quote.v1-value", t0.plus(Duration.ofMinutes(12)), "a2", Map.of());
         assertEquals(2, PLANNER.plan(List.of(a, b), t0.plus(Duration.ofMinutes(30))).size());
-        var crit = assessment("PREMATURE_SCHEMA_USE", Severity.CRITICAL, "sales", Map.of(), t0.plusSeconds(10), "2");
+        var crit = assessment("PREMATURE_SCHEMA_USE", Severity.CRITICAL, "sales", Map.of(), t0.plusSeconds(10), io.github.pabloterrobav.avrorollout.common.Rulesets.ASSESSMENTS);
         var rs = PLANNER.plan(List.of(crit), t0.plusSeconds(20)); // ventana abierta
         assertEquals(List.of("owner-sales", "platform-governance"), to(rs));
         assertEquals("ASSESSMENT", rs.get(0).template(), "individual e inmediato");

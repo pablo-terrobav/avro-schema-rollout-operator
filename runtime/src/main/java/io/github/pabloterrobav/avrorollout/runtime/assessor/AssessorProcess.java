@@ -9,6 +9,7 @@ import java.util.Set;
 import io.github.pabloterrobav.avrorollout.assessor.AssessmentEngine;
 import io.github.pabloterrobav.avrorollout.assessor.TopicAssessor;
 import io.github.pabloterrobav.avrorollout.assessor.WireAssessor;
+import io.github.pabloterrobav.avrorollout.assessor.WireTimeline;
 import io.github.pabloterrobav.avrorollout.common.SubjectRefs;
 import io.github.pabloterrobav.avrorollout.rollout.model.RolloutLedger;
 import io.github.pabloterrobav.avrorollout.runtime.Build;
@@ -49,7 +50,9 @@ public final class AssessorProcess {
     private static void execute(ProcessConfig cfg, boolean follow) {
         Set<String> already = publishedIds(cfg);
         RolloutLedger ledger = new RolloutLedger();
-        AssessmentEngine engine = new AssessmentEngine(cfg.cluster(), Build.VERSION, ledger);
+        // El suelo del wire en cada instante: la mitad de los datos de vsInUse (C-2, docs/diario/08 §8.9)
+        WireTimeline timeline = new WireTimeline();
+        AssessmentEngine engine = new AssessmentEngine(cfg.cluster(), Build.VERSION, ledger, timeline.floors());
         // Juicios sobre el wire (PREMATURE_SCHEMA_USE, SUBJECT_FLOOR_CHANGED): leen lineagefacts y la clasificación del motor
         WireAssessor wire = new WireAssessor(cfg.cluster(), Build.VERSION, engine::liveClassOf, ledger);
         // Juicios sobre el ciclo de vida de los tenant topics (topicfacts) cruzado con el lineage y los rollouts
@@ -63,6 +66,9 @@ public final class AssessorProcess {
              var topicFacts = Clients.topicConsumer(cfg)) {
             // Los rollouts aprobados deciden si un cambio BACKWARD está anunciado (D-117): se cargan antes de evaluar.
             TopicReader.valuesToEnd(rollouts, cfg.rolloutEventsTopic()).forEach(ledger::apply);
+            // Y todo el wire, para que cada versión se clasifique con el suelo de su instante, se lea en el orden que se lea
+            List<LineageFact> wireFacts = TopicReader.valuesToEnd(lineage, cfg.lineageTopic());
+            wireFacts.forEach(timeline::apply);
 
             // Puesta al día: se leen todos los hechos existentes y se ordenan por momento (D-87).
             List<SchemaFact> backlog = TopicReader.valuesToEnd(consumer, cfg.factsTopic());
@@ -74,8 +80,7 @@ public final class AssessorProcess {
             // Después de los hechos del SR (las versiones ya están clasificadas): los hechos del wire y los de topics,
             // mezclados por momento (el borrado de un topic se juzga con los consumidores vinculados en ese instante)
             List<Item> items = new ArrayList<>();
-            TopicReader.valuesToEnd(lineage, cfg.lineageTopic())
-                    .forEach(f -> items.add(new Item(f.getHeader().getOccurredAt().toEpochMilli(), f, null)));
+            wireFacts.forEach(f -> items.add(new Item(f.getHeader().getOccurredAt().toEpochMilli(), f, null)));
             TopicReader.valuesToEnd(topicFacts, cfg.topicFactsTopic())
                     .forEach(f -> items.add(new Item(f.getHeader().getOccurredAt().toEpochMilli(), null, f)));
             items.sort(Comparator.comparingLong(Item::at));
@@ -114,6 +119,7 @@ public final class AssessorProcess {
                     }
                     for (ConsumerRecord<String, LineageFact> r : newWire) {
                         if (r.value() != null) {
+                            timeline.apply(r.value());
                             handleLive(cfg, producer, already, wire, topics, new Item(0, r.value(), null), count);
                         }
                     }

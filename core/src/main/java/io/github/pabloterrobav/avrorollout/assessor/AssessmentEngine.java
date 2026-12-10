@@ -1,10 +1,13 @@
 package io.github.pabloterrobav.avrorollout.assessor;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeMap;
 import io.github.pabloterrobav.avrorollout.common.Classification;
@@ -20,6 +23,9 @@ import platform.schemaecosystem.v1.assessments.Comparison;
 import platform.schemaecosystem.v1.assessments.CompatWindowClosed;
 import platform.schemaecosystem.v1.assessments.EventHeader;
 import platform.schemaecosystem.v1.assessments.EventSource;
+import platform.schemaecosystem.v1.assessments.InUseBasis;
+import platform.schemaecosystem.v1.assessments.InUseComparison;
+import platform.schemaecosystem.v1.assessments.InUseHalf;
 import platform.schemaecosystem.v1.assessments.PolicyViolation;
 import platform.schemaecosystem.v1.assessments.SchemaAssessment;
 import platform.schemaecosystem.v1.assessments.SchemaChangeClassified;
@@ -35,14 +41,18 @@ import platform.schemaecosystem.v1.schemafacts.SchemaFact;
  * de hechos desde el principio reproduce exactamente las mismas evaluaciones, con los mismos
  * {@code eventId}, y por eso la publicación es idempotente.
  *
- * <p>Reglas de {@link #RULESET_VERSION} 1:
+ * <p>Las reglas de cambio deciden con {@code vsInUse} (ruleset 3, C-2, docs/diario/08 §8): la mitad de los lectores
+ * compara desde la <b>base</b> (el último rollout COMPLETED, o todas las vivas si no hay) y la de los datos desde el
+ * <b>suelo del wire</b> en el instante del registro (o todas las vivas y las borradas por encima de la base, si no hay
+ * datos del wire). {@code vsPrevious}, {@code vsLive} y {@code vsAll} se siguen publicando como información.
  * <ul>
- *   <li>{@code UNANNOUNCED_BACKWARD_CHANGE}: versión registrada que es BACKWARD_ONLY frente a las vivas
+ *   <li>{@code UNANNOUNCED_BACKWARD_CHANGE}: versión registrada que es BACKWARD_ONLY frente a lo que está en uso
  *       <b>sin un rollout aprobado que la cubra</b> (ruleset 2, D-117). Con rollout no es una violación: la
  *       evaluación queda enlazada a él ({@code coordinatedByRollout}).</li>
- *   <li>{@code BREAKING_CHANGE}: versión registrada incompatible en ambos sentidos frente a las vivas.</li>
- *   <li>{@code SOFT_DELETE_BYPASS}: frente a las vivas pasa FORWARD, pero frente a todas (con las
- *       soft-deleted) no: un borrado ha evitado la comprobación transitiva (docs/diario/05 §6d).</li>
+ *   <li>{@code BREAKING_CHANGE}: versión registrada incompatible en ambos sentidos frente a lo que está en uso.</li>
+ *   <li>{@code SOFT_DELETE_BYPASS}: frente a los lectores en uso pasa FORWARD, pero contando también las versiones
+ *       soft-deleted <b>por encima de la base</b> no: un borrado ha evitado la comprobación (docs/diario/05 §6d). Las
+ *       borradas por debajo de la base ya no tienen lectores: borrarlas es limpieza (docs/diario/08 §8.6).</li>
  *   <li>{@code COMPAT_DRIFT}: la compatibilidad efectiva deja de ser FORWARD* o FULL*. Bajar a BACKWARD con un
  *       rollout aprobado es la excepción autorizada y no se denuncia (ruleset 2); {@code NONE}, siempre.</li>
  *   <li>{@code SUBJECT_WITHOUT_EXPLICIT_COMPAT}: versión registrada en un subject sin compatibilidad propia.</li>
@@ -93,6 +103,7 @@ public final class AssessmentEngine {
     private final Map<String, ChangeClassification> liveClass = new HashMap<>();
     private final Map<String, Window> windows = new HashMap<>();
     private final RolloutCoverage coverage;
+    private final WireTimeline.Floors floors;
     private String globalCompat;
 
     public AssessmentEngine(String cluster, String componentVersion) {
@@ -101,9 +112,19 @@ public final class AssessmentEngine {
 
     /** @param coverage qué rollouts aprobados cubrían cada subject en cada instante (D-117) */
     public AssessmentEngine(String cluster, String componentVersion, RolloutCoverage coverage) {
+        this(cluster, componentVersion, coverage, WireTimeline.Floors.NONE);
+    }
+
+    /**
+     * @param coverage qué rollouts cubrían cada subject en cada instante (D-117) y cuál movió la base (§8.4)
+     * @param floors   el suelo del wire de cada subject en cada instante (§8.5)
+     */
+    public AssessmentEngine(String cluster, String componentVersion, RolloutCoverage coverage,
+                            WireTimeline.Floors floors) {
         this.cluster = cluster;
         this.version = componentVersion;
         this.coverage = coverage;
+        this.floors = floors;
     }
 
     private String rolloutAt(String subject, SchemaFact f) {
@@ -127,7 +148,7 @@ public final class AssessmentEngine {
                 TreeMap<Integer, Entry> known = versions.computeIfAbsent(subject, s -> new TreeMap<>());
                 Schema schema = parse(v.getSchemaText());
                 String force = effectiveCompat(subject);
-                Result r = assess(schema, v.getVersion(), known);
+                Result r = assess(subject, schema, v.getVersion(), known, f.getHeader().getOccurredAt());
                 liveClass.put(subject + "#" + v.getVersion(), r.live().getChangeClass());
                 String rollout = rolloutAt(subject, f);
                 out.add(classified(f, observedAt, v.getVersion(), v.getSchemaId(), v.getContentFingerprint(),
@@ -182,7 +203,7 @@ public final class AssessmentEngine {
                     String force = effectiveCompat(subject);
                     for (var o : sorted) {
                         Schema schema = parse(o.getSchemaText());
-                        Result r = assess(schema, o.getVersion(), snap);
+                        Result r = assess(subject, schema, o.getVersion(), snap, f.getHeader().getOccurredAt());
                         out.add(classified(f, observedAt, o.getVersion(), o.getSchemaId(),
                                 o.getContentFingerprint(), true, force, r, null));
                         snap.put(o.getVersion(), new Entry(o.getSchemaId(), schema, o.getDeleted(),
@@ -253,10 +274,15 @@ public final class AssessmentEngine {
 
     // ---- comparación --------------------------------------------------------------------------
 
-    private record Result(Comparison previous, Comparison live, Comparison all, Set<String> basedOn) {
+    /**
+     * @param inUse     null si el candidato no se pudo leer
+     * @param bypassed  la mitad de los lectores contando también las soft-deleted por encima de la base (§8.6)
+     */
+    private record Result(Comparison previous, Comparison live, Comparison all, InUseComparison inUse,
+                          InUseHalf bypassed, Set<String> basedOn) {
     }
 
-    private Result assess(Schema candidate, int version, TreeMap<Integer, Entry> known) {
+    private Result assess(String subject, Schema candidate, int version, TreeMap<Integer, Entry> known, Instant at) {
         Set<String> basedOn = new LinkedHashSet<>();
         List<Existing> prev = new ArrayList<>();
         List<Existing> live = new ArrayList<>();
@@ -292,8 +318,77 @@ public final class AssessmentEngine {
                 prev.add(ex);
             }
         }
+        Optional<RolloutCoverage.Completed> base = coverage.lastCompleted(subject, at);
+        OptionalInt floor = floors.floorAt(subject, at);
+        int baseVersion = base.map(RolloutCoverage.Completed::version).orElse(Integer.MIN_VALUE);
+        var before = known.headMap(version);
+        // lectores: las vivas desde la base
+        var readers = before.entrySet().stream().filter(e -> !e.getValue().deleted() && e.getKey() >= baseVersion).toList();
+        // lo mismo con las borradas por encima de la base: si difiere, un borrado coló el cambio
+        var readersAll = before.entrySet().stream().filter(e -> e.getKey() >= baseVersion).toList();
+        // datos: todas las que el wire puede tener desde su suelo (borradas incluidas); sin wire, las vivas y las
+        // borradas por encima de la base
+        var data = floor.isPresent()
+                ? before.entrySet().stream().filter(e -> e.getKey() >= floor.getAsInt()).toList()
+                : before.entrySet().stream().filter(e -> !e.getValue().deleted() || e.getKey() >= baseVersion).toList();
+        InUseHalf readersHalf = half(candidate, readers, true,
+                base.isPresent() ? InUseBasis.COMPLETED_ROLLOUT : InUseBasis.ALL_LIVE,
+                base.isPresent() ? Integer.valueOf(base.get().version()) : first(readers),
+                base.map(RolloutCoverage.Completed::rolloutId).orElse(null));
+        InUseHalf bypassed = half(candidate, readersAll, true, readersHalf.getBasis(), readersHalf.getFromVersion(),
+                readersHalf.getRolloutId());
+        InUseHalf dataHalf = half(candidate, data, false,
+                floor.isPresent() ? InUseBasis.WIRE_FLOOR : InUseBasis.ALL_LIVE,
+                floor.isPresent() ? Integer.valueOf(floor.getAsInt()) : first(data), null);
+        InUseComparison inUse = candidate == null ? null : InUseComparison.newBuilder()
+                .setChangeClass(combined(readersHalf, dataHalf)).setReaders(readersHalf).setData(dataHalf).build();
         return new Result(compare(candidate, prev, skippedPrev), compare(candidate, live, skippedLive),
-                compare(candidate, all, skippedAll), basedOn);
+                compare(candidate, all, skippedAll), inUse, bypassed, basedOn);
+    }
+
+    private static Integer first(List<Map.Entry<Integer, Entry>> set) {
+        return set.isEmpty() ? null : set.get(0).getKey();
+    }
+
+    /**
+     * Una mitad de {@code vsInUse}: {@code forward} = lectores (lector existente, escritor el candidato); si no,
+     * datos (lector el candidato, escritor existente). Sin versiones que comparar es compatible.
+     */
+    private static InUseHalf half(Schema candidate, List<Map.Entry<Integer, Entry>> set, boolean forward,
+                                  InUseBasis basis, Integer from, String rolloutId) {
+        List<Existing> against = new ArrayList<>();
+        List<Integer> skipped = new ArrayList<>();
+        for (var e : set) {
+            if (e.getValue().schema() == null) {
+                skipped.add(e.getKey());
+            } else {
+                against.add(new Existing(e.getKey(), e.getValue().schema()));
+            }
+        }
+        boolean ok = true;
+        List<String> reasons = List.of();
+        if (candidate != null && !against.isEmpty()) {
+            Classification c = CompatibilityClassifier.classify(candidate, against);
+            var d = forward ? c.forward() : c.backward();
+            ok = d.ok();
+            reasons = d.reasons();
+        }
+        return InUseHalf.newBuilder().setBasis(basis).setFromVersion(from).setRolloutId(rolloutId)
+                .setComparedWith(against.stream().map(Existing::version).toList()).setSkippedVersions(skipped)
+                .setCompatible(ok).setReasons(reasons).build();
+    }
+
+    /** Las dos mitades juntas, con el mismo criterio que {@link #compare}: sin nada legible, NO_BASELINE o UNKNOWN. */
+    private static ChangeClassification combined(InUseHalf readers, InUseHalf data) {
+        if (readers.getComparedWith().isEmpty() && data.getComparedWith().isEmpty()) {
+            return readers.getSkippedVersions().isEmpty() && data.getSkippedVersions().isEmpty()
+                    ? ChangeClassification.NO_BASELINE : ChangeClassification.UNKNOWN;
+        }
+        boolean backward = data.getCompatible();
+        boolean forward = readers.getCompatible();
+        return backward && forward ? ChangeClassification.FULL
+                : backward ? ChangeClassification.BACKWARD_ONLY
+                : forward ? ChangeClassification.FORWARD_ONLY : ChangeClassification.BREAKING;
     }
 
     /** NO_BASELINE si no había nada que comparar; UNKNOWN si había pero no se pudo leer. */
@@ -317,9 +412,15 @@ public final class AssessmentEngine {
                 .setSkippedVersions(skipped).setReasons(reasons).build();
     }
 
-    private static boolean forwardOk(ChangeClassification c) {
-        return c == ChangeClassification.FULL || c == ChangeClassification.FORWARD_ONLY
-                || c == ChangeClassification.NO_BASELINE || c == ChangeClassification.UNKNOWN;
+    /** «desde la v2, por el rollout X», «todas las vivas», «suelo del wire: v3». */
+    private static String basis(InUseHalf h) {
+        String from = h.getFromVersion() == null ? "" : " desde la v" + h.getFromVersion();
+        return switch (h.getBasis()) {
+            case COMPLETED_ROLLOUT -> "base del rollout " + h.getRolloutId() + from;
+            case WIRE_FLOOR -> "suelo del wire" + from;
+            case ALL_LIVE -> "todas las vivas" + from;
+            default -> "?";
+        };
     }
 
     // ---- construcción de eventos --------------------------------------------------------------
@@ -331,31 +432,46 @@ public final class AssessmentEngine {
         var body = SchemaChangeClassified.newBuilder().setVersion(ver).setSchemaId(schemaId)
                 .setContentFingerprint(contentFp).setFromSnapshot(fromSnapshot).setCompatibilityInForce(force)
                 .setVsPrevious(r.previous()).setVsLive(r.live()).setVsAll(r.all())
-                .setCoordinatedByRollout(rollout).build();
+                .setCoordinatedByRollout(rollout).setVsInUse(r.inUse()).build();
         return base(f, observedAt, AssessmentType.SCHEMA_CHANGE_CLASSIFIED,
                 "SCHEMA_CHANGE_CLASSIFIED/v" + ver, basedOn).setSchemaChangeClassified(body).build();
     }
 
     private List<SchemaAssessment> violations(SchemaFact f, long observedAt, int ver, Result r, String rollout) {
         List<SchemaAssessment> out = new ArrayList<>();
-        ChangeClassification live = r.live().getChangeClass();
+        if (r.inUse() == null) {
+            return out; // el esquema no se pudo leer: nada que juzgar
+        }
+        ChangeClassification inUse = r.inUse().getChangeClass();
+        InUseHalf readers = r.inUse().getReaders();
+        InUseHalf data = r.inUse().getData();
         List<String> basedOn = new ArrayList<>(List.of(f.getHeader().getEventId()));
         r.basedOn().stream().filter(id -> !basedOn.contains(id)).forEach(basedOn::add);
-        if (live == ChangeClassification.BACKWARD_ONLY && rollout == null) {
-            out.add(violation(f, observedAt, basedOn, "UNANNOUNCED_BACKWARD_CHANGE", Severity.WARNING, ver,
-                    "v%d solo es compatible hacia atrás frente a las versiones vivas y no hay un rollout aprobado que lo cubra"
-                            .formatted(ver),
-                    Map.of("comparedWith", r.live().getComparedWith().toString())));
-        } else if (live == ChangeClassification.BREAKING) {
-            out.add(violation(f, observedAt, basedOn, "BREAKING_CHANGE", Severity.CRITICAL, ver,
-                    "v%d es incompatible en ambos sentidos frente a las versiones vivas".formatted(ver),
-                    Map.of("comparedWith", r.live().getComparedWith().toString())));
+        Map<String, String> details = new TreeMap<>(Map.of(
+                "readers", basis(readers), "readersComparedWith", readers.getComparedWith().toString(),
+                "data", basis(data), "dataComparedWith", data.getComparedWith().toString()));
+        if (readers.getRolloutId() != null) {
+            details.put("baseRollout", readers.getRolloutId());
         }
-        if (forwardOk(live) && !forwardOk(r.all().getChangeClass())) {
+        if (inUse == ChangeClassification.BACKWARD_ONLY && rollout == null) {
+            out.add(violation(f, observedAt, basedOn, "UNANNOUNCED_BACKWARD_CHANGE", Severity.WARNING, ver,
+                    "v%d solo es compatible hacia atrás frente a lo que está en uso (lectores: %s) y no hay un rollout aprobado que lo cubra"
+                            .formatted(ver, basis(readers)), details));
+        } else if (inUse == ChangeClassification.BREAKING) {
+            out.add(violation(f, observedAt, basedOn, "BREAKING_CHANGE", Severity.CRITICAL, ver,
+                    "v%d es incompatible en ambos sentidos frente a lo que está en uso (lectores: %s; datos: %s)"
+                            .formatted(ver, basis(readers), basis(data)), details));
+        }
+        if (readers.getCompatible() && !r.bypassed().getCompatible()) {
+            var deleted = new ArrayList<>(r.bypassed().getComparedWith());
+            deleted.removeAll(readers.getComparedWith());
+            var bypass = new TreeMap<>(details);
+            bypass.put("deletedAboveBase", deleted.toString());
+            bypass.put("vsLive", r.live().getChangeClass().name());
+            bypass.put("vsAll", r.all().getChangeClass().name());
             out.add(violation(f, observedAt, basedOn, "SOFT_DELETE_BYPASS", Severity.CRITICAL, ver,
-                    "v%d pasa FORWARD frente a las vivas pero no frente a todas: un soft delete evitó la comprobación transitiva"
-                            .formatted(ver),
-                    Map.of("vsLive", live.name(), "vsAll", r.all().getChangeClass().name())));
+                    "v%d pasa FORWARD frente a los lectores en uso, pero no contando las versiones borradas %s: un soft delete evitó la comprobación"
+                            .formatted(ver, deleted), bypass));
         }
         return out;
     }
