@@ -24,7 +24,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
 | 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | ✅ Hecha el 2026-12-10 (diseño y pasos 9.1 a 9.6) |
-| 10 | Publicación en GitHub (repositorio privado) y la CI en el runner | 🔧 En curso: publicado el 2026-12-15; `build`, `chart` y `compose` en verde; `kind` ajustado a solo `bss` (10.3) y el helper `consume` de las demostraciones, reforzado (10.4); falta verlo en verde en GitHub |
+| 10 | Publicación en GitHub (repositorio privado) y la CI en el runner | 🔧 En curso: publicado el 2026-12-15; `build`, `chart` y `compose` en verde; `kind` ajustado a solo `bss` (10.3) y el helper `consume` reforzado (10.4); `kind` en verde en GitHub (10.5) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2637,3 +2637,16 @@ y para el lineage el group no existe. En el Mac nunca pasaba porque sobra CPU.
 
 **Lo que no prueba:** el camino de reintentos con un Kafka lento de verdad. Eso solo se ve en el runner: falta otra
 ejecución manual en GitHub.
+
+### 10.5 Tercera ejecución de `kind`: en verde
+
+Ejecución manual `49524378585` (commit `3c48e73`), 2026-12-15: los cuatro trabajos en verde. `kind` dura 16 minutos (de
+10:59 a 11:15 UTC; el comprobar los dos clusters era lo que lo alargaba). Las siete demostraciones sin la 07 pasan (01, 02, 03,
+04, 05, 06 y 08); la 07 queda omitida por `DEMOS_SKIP`.
+
+**La hipótesis del §10.4 se confirma.** En el log aparecen dos avisos `⚠` en la demostración 02 (`billing-app` y `crm-sync` no
+habían quedado al día en el primer intento) y el segundo intento los resolvió. Sin el reintento, esos mismos grupos habrían
+quedado sin offsets confirmados, como en la ejecución anterior. En la 03 no hizo falta reintentar.
+
+**Pendiente:** el cron del lunes 21 ya debería salir en verde. Si se pasa a repositorio público (opción D), recuperar `cdr`
+y quitar `DEMOS_SKIP`.
