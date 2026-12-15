@@ -29,8 +29,8 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
 > **Errata corregida el 2026-12-10:** las fases 5 y 6 aparecían como hechas el 2026-11-23, pero se terminaron el
-> 2026-11-22. Lo dice git: el primer commit (`e604edc`, paso 5.6) ya incluye la CI y la licencia, y el de la fase 6
-> (`226cf6b`) es del mismo día. La cabecera de la fase 5 seguía además en «diseño en revisión».
+> 2026-11-22. Lo dice git: el primer commit (`e22f29b`, paso 5.6) ya incluye la CI y la licencia, y el de la fase 6
+> (`0282000`) es del mismo día. La cabecera de la fase 5 seguía además en «diseño en revisión».
 
 ---
 
@@ -2568,7 +2568,7 @@ No se ha pasado por el lab: el cambio solo toca cómo lee el assessor, y Compose
 
 | Ejecución | `build` | `chart` | `compose` | `kind` |
 |---|---|---|---|---|
-| Push a `main` (`5849676`) | ✅ ~5 min | ✅ 6 s | ✅ ~9 min | omitido (solo a mano y los lunes) |
+| Push a `main` (`4f9066e`) | ✅ ~5 min | ✅ 6 s | ✅ ~9 min | omitido (solo a mano y los lunes) |
 | Manual (`workflow_dispatch`) | ✅ ~4 min | ✅ 6 s | ✅ ~9 min | ❌ a los 16 min |
 
 **Por qué falló `kind`:** `bss` se montó bien; en `cdr`, `rollout status deploy/schema-registry` agotó sus 10 minutos.
@@ -2603,7 +2603,7 @@ GitHub: una ejecución manual con el workflow nuevo.
 
 ### 10.4 Segunda ejecución de `kind`: dos demostraciones en rojo, y el helper `consume`
 
-**El resultado** (ejecución manual `49513317622`, commit `2bb1588`): con solo `bss`, el lab y el operador ya caben en el
+**El resultado** (ejecución manual `49513317622`, commit `acb2723`): con solo `bss`, el lab y el operador ya caben en el
 runner (el trabajo `kind` dura 23 minutos; sin `OOMKilled` ni reinicios, y la CPU deja de ser un problema). De las siete
 demostraciones, pasan cinco (01, 04, 05, 06 y 08) y fallan la **02** y la **03**.
 
@@ -2640,7 +2640,7 @@ ejecución manual en GitHub.
 
 ### 10.5 Tercera ejecución de `kind`: en verde
 
-Ejecución manual `49524378585` (commit `3c48e73`), 2026-12-15: los cuatro trabajos en verde. `kind` dura 16 minutos (de
+Ejecución manual `49524378585` (commit `c1682f2`), 2026-12-15: los cuatro trabajos en verde. `kind` dura 16 minutos (de
 10:59 a 11:15 UTC; el comprobar los dos clusters era lo que lo alargaba). Las siete demostraciones sin la 07 pasan (01, 02, 03,
 04, 05, 06 y 08); la 07 queda omitida por `DEMOS_SKIP`.
 
