@@ -120,15 +120,34 @@ produce() { # produce <topic> <schema id> <n> <json con %d>: n mensajes Avro con
       --property schema.registry.url=http://localhost:8081 "${props[@]}" >/dev/null 2>&1
   fi; }
 
-consume() { # consume <topic> <group>: el group lee lo que haya y confirma sus offsets (queda al día)
+up_to_date() { # up_to_date <topic> <group>: el group tiene offsets confirmados en el topic y ninguna partición con lag
+  local out
   if [ "$DEMO_TARGET" = lab ]; then
-    "${KC[@]}" exec deploy/kafka-toolbox -- bin/kafka-console-consumer.sh --bootstrap-server "$BOOT" \
-      --consumer.config /tmp/client.properties --topic "$1" --group "$2" --from-beginning --timeout-ms 5000 \
-      >/dev/null 2>&1 || true
+    out=$("${KC[@]}" exec deploy/kafka-toolbox -- bin/kafka-consumer-groups.sh --bootstrap-server "$BOOT" \
+      --command-config /tmp/client.properties --describe --group "$2" 2>/dev/null) || true
   else
-    docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:19092 \
-      --topic "$1" --group "$2" --from-beginning --timeout-ms 5000 >/dev/null 2>&1 || true
-  fi; }
+    out=$(docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:19092 \
+      --describe --group "$2" 2>/dev/null) || true
+  fi
+  echo "$out" | awk -v t="$1" '$2 == t { rows++; if ($6 != "0") behind = 1 } END { exit !(rows > 0 && !behind) }'; }
+
+consume() { # consume <topic> <group>: el group lee lo que haya y confirma sus offsets (queda al día)
+  # Un consumidor que tarda en unirse al group (un runner lento) termina por --timeout-ms sin leer ni confirmar nada, y el
+  # lineage no ve el group: se comprueba que ha quedado al día y, si no, se repite con más plazo (docs/diario/08, fase 10)
+  local n
+  for n in 1 2 3; do
+    if [ "$DEMO_TARGET" = lab ]; then
+      "${KC[@]}" exec deploy/kafka-toolbox -- bin/kafka-console-consumer.sh --bootstrap-server "$BOOT" \
+        --consumer.config /tmp/client.properties --topic "$1" --group "$2" --from-beginning \
+        --timeout-ms $((5000 * n)) >/dev/null 2>&1 || true
+    else
+      docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:19092 \
+        --topic "$1" --group "$2" --from-beginning --timeout-ms $((5000 * n)) >/dev/null 2>&1 || true
+    fi
+    up_to_date "$1" "$2" && return 0
+    echo "   ⚠ $2 no ha quedado al día en $1 (intento $n de 3)"
+  done
+  return 0; }
 
 # ---- final ---------------------------------------------------------------------------------------------------------
 

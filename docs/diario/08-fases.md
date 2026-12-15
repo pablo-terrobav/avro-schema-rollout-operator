@@ -24,7 +24,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
 | 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | ✅ Hecha el 2026-12-10 (diseño y pasos 9.1 a 9.6) |
-| 10 | Publicación en GitHub (repositorio privado) y la CI en el runner | 🔧 En curso: publicado el 2026-12-15; `build`, `chart` y `compose` en verde; `kind` ajustado a solo `bss` (10.3) |
+| 10 | Publicación en GitHub (repositorio privado) y la CI en el runner | 🔧 En curso: publicado el 2026-12-15; `build`, `chart` y `compose` en verde; `kind` ajustado a solo `bss` (10.3) y el helper `consume` de las demostraciones, reforzado (10.4); falta verlo en verde en GitHub |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2600,3 +2600,40 @@ Mac (§9.13).
 **Cómo se probó:** `all.sh` con demostraciones de mentira: con `DEMOS_SKIP=07` no ejecuta la 07 y sale con 0; sin la
 variable, la 07 falla y sale con 1; con `"02 07"` omite las dos. `actionlint` sin avisos. **Falta** lo que solo se ve en
 GitHub: una ejecución manual con el workflow nuevo.
+
+### 10.4 Segunda ejecución de `kind`: dos demostraciones en rojo, y el helper `consume`
+
+**El resultado** (ejecución manual `49513317622`, commit `2bb1588`): con solo `bss`, el lab y el operador ya caben en el
+runner (el trabajo `kind` dura 23 minutos; sin `OOMKilled` ni reinicios, y la CPU deja de ser un problema). De las siete
+demostraciones, pasan cinco (01, 04, 05, 06 y 08) y fallan la **02** y la **03**.
+
+**Qué fallaba:** las dos en el primer paso. El lineage no llegaba a ver como `CONSUMER_GROUP_ATTACHED` al **segundo**
+consumer group de la demostración (`crm-sync` en la 02, `reporting` en la 03) en 60 s; el primero (`billing-app`,
+`pricing-app`) sí. El resto de comprobaciones fallaba en cadena: sin ese grupo, el rollout no lo esperaba y se
+completaba sin él. Los pods estaban sanos: el fallo estaba en el helper.
+
+**La hipótesis** (no confirmada en el runner, que no se puede reproducir en el Mac): `consume` lanzaba un
+`kafka-console-consumer` con `--timeout-ms 5000` y no comprobaba nada después. Si unirse al group tarda más de 5 s
+(2 CPU, con Kafka, el Schema Registry y la plataforma compitiendo), el consumidor termina sin leer ni confirmar offsets,
+y para el lineage el group no existe. En el Mac nunca pasaba porque sobra CPU.
+
+**Lo que se hizo** (`demos/lib.sh`):
+
+- `up_to_date <topic> <group>`: `kafka-consumer-groups --describe`; el group está al día si tiene filas del topic y el
+  lag de todas es 0. Pedir lag 0, y no solo «tiene offsets», es necesario: en la segunda lectura de un group (por ejemplo,
+  tras el rollout) ya tiene offsets de antes.
+- `consume`: tras cada lectura comprueba `up_to_date`; si no, repite hasta 3 veces con más plazo (5, 10 y 15 s) y avisa con
+  un `⚠` en cada intento fallido. Tras el tercero sigue (no hace fallar la demostración: la comprobación que falle lo
+  dirá con su propio mensaje). Sirve igual en Compose.
+
+**Cómo se probó:**
+
+| Prueba | Resultado |
+|---|---|
+| La lógica de `up_to_date` con cuatro salidas de ejemplo: al día, con lag, group inexistente y offsets de otro topic | ✅ solo la primera da «al día» |
+| El camino de reintentos con las órdenes simuladas: nunca al día, y al día en el segundo intento | ✅ tres intentos y tres avisos y retorno 0; y para en cuanto está al día |
+| Lab local, imagen reconstruida (también ejerce el `catchUp` del assessor, §9.14, que no se había pasado por el lab): `make lab-demo-k8s` | ✅ 8/8, con la 07 y los dos clusters, y **ningún** `⚠`: la comprobación reconoce la salida real de Kafka y el group queda al día en el primer intento |
+| Compose: `make demo-up demo demo-down` | ✅ 5/5, sin `⚠` |
+
+**Lo que no prueba:** el camino de reintentos con un Kafka lento de verdad. Eso solo se ve en el runner: falta otra
+ejecución manual en GitHub.
