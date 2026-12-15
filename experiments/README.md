@@ -87,5 +87,11 @@ cuenta el diario, con una diferencia: en el 04 la compactación deja 36 → 28 r
 Que el punto de partida sea otro se explica porque ahora los contratos se registran antes del 01. Que la segunda pasada
 no quite el último tombstone es probablemente por Kafka 4.0, pero no está verificado.
 
+**No se han vuelto a ejecutar desde entonces.** El 2026-12-10 las reglas del assessor pasaron a comparar con lo que
+está en uso (`vsInUse`) y no con todas las versiones vivas ([`docs/diario/08`](../docs/diario/08-fases.md), fase 8). Los experimentos que observan esas reglas (09, 11, 13 y
+18) pueden dar hoy un resultado distinto del que cuentan la tabla y el diario, por ejemplo en las violaciones
+`UNANNOUNCED_BACKWARD_CHANGE` y `SOFT_DELETE_BYPASS`. Lo que se comprueba de verdad en cada cambio son las
+[demostraciones](../demos/) y los tests.
+
 Los nombres que cita el diario son los de entonces: `scenarios/` es esta carpeta, y los objetivos y rutas pueden haber
 cambiado (`docs/diario/08` §5.10-5.12).

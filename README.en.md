@@ -6,7 +6,7 @@ A Kubernetes operator to **coordinate breaking Avro schema changes in Kafka**: w
 would break its consumers, every consumer upgrades first and confirms, and the producer releases on an agreed date.
 Everything that happens is recorded as events in Kafka.
 
-> Personal, private project. Do not publish or share.
+> Personal project, in a private repository.
 
 ## The problem
 

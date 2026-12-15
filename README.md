@@ -6,7 +6,7 @@ Un operador de Kubernetes para **coordinar cambios incompatibles de esquemas Avr
 necesita un cambio que rompe a los consumidores, todos actualizan primero, confirman, y el productor publica en una
 fecha acordada. Todo lo que pasa queda como eventos en Kafka.
 
-> Proyecto personal y privado. No publicar ni compartir.
+> Proyecto personal, en un repositorio privado.
 
 ---
 
@@ -162,7 +162,7 @@ el procedimiento está en [`experiments/README.md`](experiments/README.md).
 Funciona de punta a punta en el laboratorio, pero **no está pensado para producción**: es un proyecto para explorar el
 diseño.
 
-- Los seis procesos, el operador y sus cuatro recursos, con 231 tests unitarios y 26 de integración (también de los procesos en vivo).
+- Los seis procesos, el operador y sus cuatro recursos, con 233 tests unitarios y 26 de integración (también de los procesos en vivo).
 - Probado con Strimzi 0.47, Kafka 4.0 y Confluent Schema Registry 7.9.
 - CI con GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): los tests, el chart y las
   demostraciones de Compose en cada cambio, y las del operador en kind cada semana. Los cuatro trabajos son objetivos
