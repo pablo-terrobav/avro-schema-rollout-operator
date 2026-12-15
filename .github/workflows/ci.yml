@@ -5,7 +5,8 @@
 #            del código
 #   chart    cada push a main y cada PR: helm lint y helm template del chart del operador (fase 6)
 #   compose  cada push a main y cada PR: las cinco demostraciones con Docker Compose
-#   kind     a mano y cada semana: Strimzi, el operador y las siete demostraciones con recursos (bss y cdr)
+#   kind     a mano y cada semana: Strimzi, el operador y las demostraciones con recursos en bss (siete de las ocho:
+#            la 07 necesita también cdr y no cabe en este runner, fase 10)
 #
 # Las acciones van fijadas por SHA de commit (la versión, en el comentario); kind, kubectl y helm, por versión y suma.
 name: CI
@@ -136,17 +137,18 @@ jobs:
           tar -xzf helm.tgz linux-amd64/helm
           sudo install -m 0755 kind kubectl linux-amd64/helm /usr/local/bin/
           kind version; kubectl version --client; helm version --short
-      # Dos clusters de Kafka: la demostración 07 comprueba que un solo operador los gobierna sin mezclarlos
-      # (docs/diario/08, fase 7, paso 7.1). Juntos ocupan unos 5 GB.
-      - name: El lab (kind y Strimzi) y los clusters bss y cdr
-        run: |
-          make lab-up operator cluster-all C=bss
-          make cluster-all C=cdr
-      - name: El operador y las plataformas de bss y cdr
-        run: |
-          make rollout-operator governance C=bss
-          make governance C=cdr
-      - name: make lab-demo-k8s
+      # Solo el cluster bss. El lab con dos (bss y cdr) no cabe en el runner de un repositorio privado: 2 CPU y 7 GB, y el
+      # Schema Registry de cdr se queda en Pending por "Insufficient cpu" (docs/diario/08, fase 10). Por eso se salta la
+      # demostración 07, la única que necesita los dos clusters; se sigue pasando en local. Con un repositorio público el
+      # runner tiene 4 CPU y 16 GB: entonces se vuelve a montar cdr (make cluster-all C=cdr, make governance C=cdr) y se
+      # quita DEMOS_SKIP.
+      - name: El lab (kind y Strimzi) y el cluster bss
+        run: make lab-up operator cluster-all C=bss
+      - name: El operador y la plataforma de bss
+        run: make rollout-operator governance C=bss
+      - name: make lab-demo-k8s (sin la 07, que necesita cdr)
+        env:
+          DEMOS_SKIP: "07"
         run: make lab-demo-k8s
       - name: make ci-diagnostics
         if: failure()

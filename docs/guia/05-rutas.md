@@ -159,7 +159,8 @@ make it             # además, los tests de integración (Testcontainers: Kafka 
 
 **El CI** ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) ejecuta lo mismo con los mismos objetivos:
 `make it` (con `make chart-crds-check`), `make chart-lint` y `make demo-up demo` en cada push y cada PR, y la secuencia de la ruta 2 hasta `make lab-demo-k8s` a mano y
-cada semana. Si algo falla, `make ci-diagnostics` vuelca en `ci-diagnostics/` el estado y los logs de Compose y del
+cada semana. Esta última monta solo `bss` y se salta la demostración 7 (`DEMOS_SKIP=07`), que necesita los dos clusters:
+el runner de un repositorio privado tiene 2 CPU y no los aguanta. Si algo falla, `make ci-diagnostics` vuelca en `ci-diagnostics/` el estado y los logs de Compose y del
 lab (sin seguir los logs), y el CI lo guarda como artefacto. En local sirve igual cuando una demostración falla.
 
 **Dónde tocar:** una regla nueva va en `core` (`assessor/`) y no cambia el contrato, porque `ruleId` es abierto. Un

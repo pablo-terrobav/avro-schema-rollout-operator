@@ -24,6 +24,7 @@ aquellas construyeron el sistema; estas lo preparan para publicarlo y convertirl
 | 7 | Avisos reales: chat y tickets en lugar del buzón de ficheros | 🔍 Diseño en debate (2026-11-30); paso 7.1 (varios clusters de Kafka) hecho el 2026-12-01 y sus flecos cerrados el 2026-12-09 |
 | 8 | C-2: las reglas del assessor comparan con lo que está en uso (lectores y datos), no con todas las versiones vivas | ✅ Hecha el 2026-12-10 (diseño, pasos 8.1 a 8.5 y la prueba en el lab, 8.6) |
 | 9 | Tests de integración de los modos en vivo (assessor, watcher y la plataforma entera), más el plazo vencido y los reintentos agotados | ✅ Hecha el 2026-12-10 (diseño y pasos 9.1 a 9.6) |
+| 10 | Publicación en GitHub (repositorio privado) y la CI en el runner | 🔧 En curso: publicado el 2026-12-15; `build`, `chart` y `compose` en verde; `kind` ajustado a solo `bss` (10.3) |
 
 La transformación en operador de Kubernetes (`docs/07` §10.4) entra entre las fases 2 y 4.
 
@@ -2542,3 +2543,60 @@ siguiente se compararía con la base anterior, y un cambio inocente podría volv
 | Compose, `make demo-up demo demo-down` | ✅ 5/5 |
 
 No se ha pasado por el lab: el cambio solo toca cómo lee el assessor, y Compose ejecuta el mismo proceso en vivo.
+
+---
+
+## Fase 10: publicación y la CI en GitHub (🔧 2026-12-15)
+
+> Lo que se hizo el día de la publicación: el repositorio, la primera CI y lo que el runner de GitHub no aguanta. La
+> primera CI real se esperaba con cautela desde la fase 5 (§5.17: «lo que no se ha podido probar: el workflow en GitHub»).
+
+### 10.1 La publicación
+
+- Repositorio **privado** `pablo-terrobav/avro-schema-rollout-operator`, creado en la web sin README, `.gitignore` ni
+  licencia (el repo ya los tiene), con SHA-1 (el hash del repo local). Lo subió el usuario con `git push -u origin main`,
+  por SSH, tras comprobar con `ssh -T` que la identidad era la cuenta personal.
+- Antes de subir: los 22 commits con el correo `noreply` de la cuenta personal, la comprobación de privacidad en
+  limpio sobre los 288 ficheros y sobre cada commit (también los mensajes), y sin ficheros que no deban subir
+  (`.lab/`, `.demo/`, `target/` y `09-avisos-reales.md` no están versionados; el `.env` es el de versiones de Compose).
+- Los README se revisaron antes: enlaces sin romper, cifras al día (233 tests unitarios y 26 de integración), la nota
+  pasó a «Proyecto personal, en un repositorio privado», y el de `experiments/` avisa de que no se han repetido desde la
+  fase 5 (la fase 8 cambió las reglas que observan los experimentos 09, 11, 13 y 18).
+- Un `gh repo create` ejecutado por error después del push falló con «Name already exists»: sin efecto.
+
+### 10.2 La primera CI
+
+| Ejecución | `build` | `chart` | `compose` | `kind` |
+|---|---|---|---|---|
+| Push a `main` (`5849676`) | ✅ ~5 min | ✅ 6 s | ✅ ~9 min | omitido (solo a mano y los lunes) |
+| Manual (`workflow_dispatch`) | ✅ ~4 min | ✅ 6 s | ✅ ~9 min | ❌ a los 16 min |
+
+**Por qué falló `kind`:** `bss` se montó bien; en `cdr`, `rollout status deploy/schema-registry` agotó sus 10 minutos.
+El diagnóstico del propio trabajo (`kind-diagnostics`) lo dice: el pod del Schema Registry de `cdr` estaba en `Pending`
+con `FailedScheduling: 0/1 nodes are available: 1 Insufficient cpu`. El lab es **un solo nodo de kind**; entre los pods
+de Kubernetes, Strimzi, los dos Kafka y los dos Schema Registry, las reservas de CPU no caben en los 2 CPU del runner
+estándar de un repositorio privado (uno público tiene 4 CPU y 16 GB; dato de GitHub, no visto en el log). La memoria, que
+el diario sí había previsto (§5.17), no fue el problema. No es un fallo del código: las ocho demostraciones pasan en el
+Mac (§9.13).
+
+### 10.3 La decisión: `kind` con solo `bss`
+
+| Opción | Decisión |
+|---|---|
+| A. `kind` con solo `bss` y sin la demostración 07 | **Hecha** (2026-12-15) |
+| B. Bajar las reservas de CPU solo en la CI | No: las reservas no son el consumo real, y dos Kafka y doce procesos Java en 2 CPU agotarían los tiempos de las demostraciones |
+| C. Quitar `kind` de la CI | No |
+| D. Hacer el repositorio público (4 CPU, 16 GB y minutos gratis) | **En el radar.** Cuando se decida, se vuelve a montar `cdr` en el trabajo y se quita `DEMOS_SKIP` |
+
+**Lo que se hizo:**
+
+- `demos/k8s/all.sh`: `DEMOS_SKIP="07 …"` omite las demostraciones indicadas y las lista como omitidas en el resumen.
+  Es una orden explícita y no una detección: en local, un `cdr` ausente sigue siendo un fallo.
+- `.github/workflows/ci.yml`: el trabajo `kind` monta solo `bss` (un `lab-up operator cluster-all C=bss` y un
+  `rollout-operator governance C=bss`) y pasa `DEMOS_SKIP: "07"`. Un comentario explica el motivo y cómo volver a dos
+  clusters.
+- Guía `05-rutas.md`: lo dice en el párrafo de la CI.
+
+**Cómo se probó:** `all.sh` con demostraciones de mentira: con `DEMOS_SKIP=07` no ejecuta la 07 y sale con 0; sin la
+variable, la 07 falla y sale con 1; con `"02 07"` omite las dos. `actionlint` sin avisos. **Falta** lo que solo se ve en
+GitHub: una ejecución manual con el workflow nuevo.
